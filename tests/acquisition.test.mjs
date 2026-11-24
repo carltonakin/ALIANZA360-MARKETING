@@ -792,6 +792,16 @@ test("acquisition email payloads freeze sender, recipient, subject, text, and es
   assert.deepEqual(payload.tags, [{ name: "crm_source", value: "ai_acquisition" }]);
 });
 
+test("an invalid configured sender is not frozen into new jobs", () => {
+  for (const from of ["contact.example.test", "Sender <contact.example.test>", "name@example..test", "name@example.test\nBcc: other@example.test"]) {
+    assert.equal(buildAcquisitionEmailPayload({
+      contactValue: "owner@example.test",
+      message: "Hello",
+      env: { RESEND_FROM_EMAIL: from },
+    }), null);
+  }
+});
+
 test("Resend adapter sends one frozen payload with the queue idempotency key", async () => {
   const calls = [];
   const adapter = new ResendEmailAdapter({
@@ -843,6 +853,61 @@ test("app-owned email worker claims only EMAIL and completes provider acceptance
   } });
 });
 
+test("the acquisition service queues one job and concurrent worker ticks submit it once", async () => {
+  const env = {
+    ACQUISITION_EMAIL_WORKER_ENABLED: "true",
+    RESEND_API_KEY: "fixture",
+    RESEND_FROM_EMAIL: "Acquisition <sender@example.test>",
+    RESEND_WEBHOOK_SECRET: "whsec_fixture",
+  };
+  const attempts = [];
+  const providerCalls = [];
+  const email = "owner@example.test";
+  const repository = {
+    getAcquisitionConfigurations: async () => [{
+      id: 7, status: "ACTIVE", communicationMethods: [{ channel: "EMAIL", enabled: true, maximumAttempts: 3, priority: 1 }],
+    }],
+    getAcquisitionProspects: async () => [{
+      id: 42, acquisitionConfigurationId: 7, status: "CONTACTABLE", email,
+      consentStatus: "OPT_IN", contacts: [{ type: "EMAIL", value: email, source: "LANDING_PAGE" }],
+    }],
+    getAcquisitionContactAttempts: async () => [...attempts],
+    createAcquisitionContactAttempt: async (input) => {
+      const attempt = { ...input, id: 1, attemptCount: 0, createdAt: new Date().toISOString() };
+      attempts.push(attempt);
+      return attempt;
+    },
+    claimAcquisitionContactAttempts: async ({ channel, lockToken }) =>
+      attempts.filter((attempt) => attempt.status === "QUEUED" && attempt.channel === channel).map((attempt) => {
+        Object.assign(attempt, { status: "PROCESSING", lockToken, attemptCount: 1 });
+        return attempt;
+      }),
+    completeAcquisitionContactAttempt: async (id, result) => {
+      const attempt = attempts.find((item) => item.id === id);
+      assert.equal(result.lockToken, attempt.lockToken);
+      Object.assign(attempt, { ...result, status: "SENT" });
+      return attempt;
+    },
+  };
+  const service = new AcquisitionService({ repository, env });
+  const worker = new AcquisitionEmailWorker({
+    acquisitionService: service, repository, env,
+    adapter: { send: async (_payload, options) => {
+      providerCalls.push(options.idempotencyKey);
+      return { id: "fixture-message" };
+    } },
+  });
+  const input = { channel: "EMAIL", message: "Smoke test", idempotencyKey: "fixture-acquisition-job" };
+  await service.queueContact(42, input);
+  await assert.rejects(() => service.queueContact(42, input), /contact attempt is already pending/i);
+  await Promise.all([worker.tick(), worker.tick()]);
+  assert.equal(attempts.length, 1);
+  assert.deepEqual(providerCalls, ["fixture-acquisition-job"]);
+  assert.equal(attempts[0].externalMessageId, "fixture-message");
+  assert.equal(attempts[0].providerStatus, "ACCEPTED");
+  assert.equal(attempts[0].deliveredAt, undefined);
+});
+
 test("email worker schedules short retryable provider failures without creating another attempt", async () => {
   const completions = [];
   const worker = new AcquisitionEmailWorker({
@@ -851,7 +916,10 @@ test("email worker schedules short retryable provider failures without creating 
         id: 8, channel: "EMAIL", contactValue: "owner@example.test", message: "Hello", idempotencyKey: "attempt-8",
         attemptCount: 1, emailPayload: { from: "sender@example.test", to: "owner@example.test", subject: "Hello", text: "Hello", html: "<p>Hello</p>" },
       }] }),
-      completeOutreach: async (id, body) => { completions.push({ id, body }); },
+      completeOutreach: async (id, body) => {
+        completions.push({ id, body });
+        return { status: "RETRY", providerStatus: "RETRY_SCHEDULED" };
+      },
     },
     repository: {},
     adapter: { send: async () => { throw Object.assign(new Error("rate limited"), { code: "rate_limit_exceeded", retryable: true, retryAfterSeconds: 90 }); } },
@@ -862,9 +930,51 @@ test("email worker schedules short retryable provider failures without creating 
   const result = await worker.tick();
   assert.equal(result.retrying, 1);
   assert.equal(completions[0].body.retryable, true);
-  assert.equal(completions[0].body.providerStatus, "RETRY_SCHEDULED");
+  assert.equal(completions[0].body.providerStatus, undefined, "SQL derives status from the effective retry decision");
   const delay = new Date(completions[0].body.nextAttemptAt).getTime() - before;
   assert.ok(delay >= 89_000 && delay <= 92_000);
+});
+
+test("a clean worker never submits a malformed frozen sender or an expired Resend retry", async () => {
+  const events = [];
+  const now = new Date();
+  const attempts = [
+    { id: 1, attemptCount: 1, createdAt: now.toISOString(), from: "contact.example.test" },
+    { id: 2, attemptCount: 2, createdAt: new Date(now.getTime() - 25 * 60 * 60 * 1000).toISOString(), from: "sender@example.test" },
+    { id: 3, attemptCount: 2, createdAt: now.toISOString(), from: "sender@example.test" },
+  ];
+  const worker = new AcquisitionEmailWorker({
+    acquisitionService: {
+      claimOutreach: async () => ({
+        lockToken: "lock",
+        attempts: attempts.map(({ from, ...attempt }) => ({
+          ...attempt,
+          contactValue: "owner@example.test",
+          idempotencyKey: "key-" + attempt.id,
+          emailPayload: { from, to: "owner@example.test", subject: "Hello", text: "Hello" },
+        })),
+      }),
+      completeOutreach: async (id, body) => {
+        events.push({ id, body });
+        return { status: "FAILED" };
+      },
+    },
+    adapter: {
+      send: async (_payload, { idempotencyKey }) => {
+        events.push({ idempotencyKey });
+        throw Object.assign(new Error("Temporary error"), { retryable: true, retryAfterSeconds: null });
+      },
+    },
+    env: { ACQUISITION_EMAIL_WORKER_ENABLED: "true", RESEND_API_KEY: "fixture", RESEND_FROM_EMAIL: "sender@example.test", RESEND_WEBHOOK_SECRET: "whsec_fixture" },
+    logger: { error() {} },
+  });
+  assert.deepEqual(await worker.tick(), { claimed: 3, accepted: 0, retrying: 0, failed: 3 });
+  assert.match(events[0].body.error, /frozen acquisition sender is malformed/);
+  assert.equal(events[0].body.retryable, false);
+  assert.equal(events[1].body.providerStatus, "RECONCILIATION_REQUIRED");
+  assert.equal(events[1].body.retryable, false);
+  assert.deepEqual(events[2], { idempotencyKey: "key-3" });
+  assert.ok(new Date(events[3].body.nextAttemptAt).getTime() - now.getTime() >= 300_000);
 });
 
 test("verified Resend webhooks are persisted idempotently by provider email ID", async () => {

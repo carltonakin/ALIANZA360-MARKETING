@@ -3,6 +3,7 @@ import { Resend } from "resend";
 const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
 const ACQUISITION_TAG_NAME = "crm_source";
 const ACQUISITION_TAG_VALUE = "ai_acquisition";
+const RESEND_IDEMPOTENCY_WINDOW_MS = 24 * 60 * 60 * 1000;
 const RESEND_RETRYABLE_ERRORS = new Set([
   "application_error",
   "concurrent_idempotent_requests",
@@ -43,8 +44,28 @@ function boundedInteger(value, fallback, minimum, maximum) {
 function safeErrorMessage(error) {
   return clean(error?.message || error || "Unexpected Resend delivery error.", 1000)
     .replace(/\b(re_[A-Za-z0-9_-]+|whsec_[A-Za-z0-9_+/=-]+)\b/g, "[redacted]")
-    .replace(/(api[_ -]?key|authorization|secret)\s*[:=]\s*[^\s,;]+/gi, "$1=[redacted]");
+    .replace(/(api[_ -]?key|authorization|secret)\s*[:=]\s*[^\s,;]+/gi, "$1=[redacted]")
+    .replace(/[^\s<>"(),;]+@[a-z0-9.-]+\.[a-z]{2,}/gi, "[email redacted]");
 }
+
+function validFrom(value) {
+  if (!value || Array.from(value).some((character) => {
+    const code = character.charCodeAt(0);
+    return code < 32 || code === 127;
+  })) return false;
+  const named = /^[^<>]+\s*<([^<>]+)>$/.exec(value);
+  const mailbox = (named?.[1] || value).trim();
+  const [local, domain, ...extra] = mailbox.split("@");
+  if (!local || !domain || extra.length || local.length > 64 || mailbox.length > 254) return false;
+
+  const localPart = /^[a-z0-9!#$%&'*+/=?^_\x60{|}~-]+$/i;
+  const domainLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+  const labels = domain.split(".");
+  return local.split(".").every((part) => localPart.test(part)) &&
+    labels.length > 1 && labels.every((label) => domainLabel.test(label));
+}
+
+const INVALID_SENDER = "RESEND_FROM_EMAIL must be a mailbox or a display name followed by a mailbox in angle brackets.";
 
 function htmlEscape(value) {
   return String(value || "")
@@ -109,6 +130,12 @@ function normalizePayload(value, expectedRecipient = "") {
       retryable: false,
     });
   }
+  if (!validFrom(normalized.from)) {
+    throw Object.assign(new Error("The frozen acquisition sender is malformed. Review the attempt with a verified sender."), {
+      code: "EMAIL_PAYLOAD_SENDER_INVALID",
+      retryable: false,
+    });
+  }
   return normalized;
 }
 
@@ -130,7 +157,8 @@ function eventTime(event) {
 function retryAt(attempt, error, now = new Date()) {
   const schedule = [60, 300, 900, 3600, 7200];
   const fallback = schedule[Math.min(Math.max(0, Number(attempt.attemptCount || 1) - 1), schedule.length - 1)];
-  const seconds = boundedInteger(error?.retryAfterSeconds, fallback, 1, 21_600);
+  const retryAfter = Number(error?.retryAfterSeconds);
+  const seconds = retryAfter > 0 ? boundedInteger(retryAfter, fallback, 1, 21_600) : fallback;
   return new Date(now.getTime() + seconds * 1000).toISOString();
 }
 
@@ -140,6 +168,11 @@ export function acquisitionEmailConfiguration(env = process.env) {
   const from = clean(env.RESEND_FROM_EMAIL, 500);
   const replyTo = clean(env.RESEND_REPLY_TO, 500);
   const webhookSecret = clean(env.RESEND_WEBHOOK_SECRET, 10_000);
+  const sendIssues = [];
+  if (!apiKey) sendIssues.push("RESEND_API_KEY is required.");
+  if (!from) sendIssues.push("RESEND_FROM_EMAIL is required.");
+  else if (!validFrom(from)) sendIssues.push(INVALID_SENDER);
+  const issues = webhookSecret ? sendIssues : [...sendIssues, "RESEND_WEBHOOK_SECRET is required."];
   return {
     enabled: workerEnabled,
     apiKey,
@@ -150,15 +183,16 @@ export function acquisitionEmailConfiguration(env = process.env) {
     intervalMs: boundedInteger(env.ACQUISITION_EMAIL_WORKER_INTERVAL_MS, 10_000, 1_000, 300_000),
     batchSize: boundedInteger(env.ACQUISITION_EMAIL_WORKER_BATCH_SIZE, 10, 1, 100),
     requestTimeoutMs: boundedInteger(env.RESEND_REQUEST_TIMEOUT_MS, 15_000, 1_000, 60_000),
-    sendConfigured: Boolean(apiKey && from),
+    sendConfigured: sendIssues.length === 0,
     webhookConfigured: Boolean(webhookSecret),
-    configured: Boolean(apiKey && from && webhookSecret),
+    configured: issues.length === 0,
+    configurationError: issues.join(" "),
   };
 }
 
 export function buildAcquisitionEmailPayload({ prospect, configuration, contactValue, message, subject, env = process.env } = {}) {
   const settings = acquisitionEmailConfiguration(env);
-  if (!settings.from) return null;
+  if (!validFrom(settings.from)) return null;
   const context = {
     companyName: prospect?.companyName,
     productOrService: configuration?.productOrService,
@@ -280,6 +314,15 @@ export class AcquisitionEmailWorker {
 
   start() {
     if (!this.configuration.enabled || !this.stopped) return false;
+    if (!this.configuration.configured) {
+      this.logger.error?.(JSON.stringify({
+        component: "acquisition_email_worker",
+        operation: "startup",
+        status: "misconfigured",
+        error: this.configuration.configurationError,
+      }));
+      return false;
+    }
     this.stopped = false;
     const schedule = (delay) => {
       if (this.stopped) return;
@@ -333,30 +376,42 @@ export class AcquisitionEmailWorker {
   }
 
   async processAttempt(attempt, lockToken) {
-    let payload;
     let delivery;
     try {
-      payload = await this.prepareAttempt(attempt, lockToken);
+      if (Number(attempt.attemptCount) > 1) {
+        // Creation predates the first submission, so it safely bounds the age of the provider key.
+        const createdAt = Date.parse(attempt.createdAt);
+        const ageAtDeadline = Date.now() - createdAt + this.configuration.requestTimeoutMs;
+        if (!Number.isFinite(ageAtDeadline) || ageAtDeadline >= RESEND_IDEMPOTENCY_WINDOW_MS) {
+          throw Object.assign(new Error("Review the previous Resend submission before attempting delivery again."), {
+            code: "RESEND_RECONCILIATION_REQUIRED",
+            retryable: false,
+          });
+        }
+      }
+      const payload = await this.prepareAttempt(attempt, lockToken);
       delivery = await this.adapter.send(payload, { idempotencyKey: attempt.idempotencyKey });
     } catch (error) {
       const retryable = error?.retryable === true;
-      await this.acquisitionService.completeOutreach(attempt.id, {
+      const completion = await this.acquisitionService.completeOutreach(attempt.id, {
         lockToken,
         succeeded: false,
         retryable,
         nextAttemptAt: retryable ? retryAt(attempt, error) : null,
         error: safeErrorMessage(error),
-        providerStatus: retryable ? "RETRY_SCHEDULED" : "REJECTED",
+        ...(error?.code === "RESEND_RECONCILIATION_REQUIRED" ? { providerStatus: "RECONCILIATION_REQUIRED" } : {}),
       });
+      const retryScheduled = completion ? completion.status === "RETRY" : retryable;
       this.logger.error?.(JSON.stringify({
         component: "acquisition_email_worker",
         operation: "send",
-        status: retryable ? "retry_scheduled" : "failed",
+        status: retryScheduled ? "retry_scheduled" : "failed",
         attemptId: attempt.id,
+        acquisitionConfigurationId: attempt.acquisitionConfigurationId,
         errorCode: clean(error?.code, 64) || "RESEND_ERROR",
         error: safeErrorMessage(error),
       }));
-      return retryable ? "retrying" : "failed";
+      return retryScheduled ? "retrying" : "failed";
     }
     await this.acquisitionService.completeOutreach(attempt.id, {
       lockToken,
@@ -371,8 +426,8 @@ export class AcquisitionEmailWorker {
   async tick() {
     this.lastHeartbeatAt = new Date().toISOString();
     if (!this.configuration.enabled) return { skipped: "disabled", ...this.lastBatch };
-    if (!this.configuration.sendConfigured) {
-      this.lastError = "Resend sending configuration is incomplete.";
+    if (!this.configuration.configured) {
+      this.lastError = this.configuration.configurationError;
       throw Object.assign(new Error(this.lastError), { code: "RESEND_CONFIGURATION_INCOMPLETE" });
     }
     if (this.running) return { skipped: "already_running", ...this.lastBatch };
@@ -455,7 +510,7 @@ export class AcquisitionEmailWorker {
       lastStartedAt: this.lastStartedAt,
       lastCompletedAt: this.lastCompletedAt,
       lastSuccessAt: this.lastSuccessAt,
-      lastError: this.lastError || null,
+      lastError: this.lastError || (this.configuration.enabled ? this.configuration.configurationError : "") || null,
       lastBatch: { ...this.lastBatch },
       queue,
     };

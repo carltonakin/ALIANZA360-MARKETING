@@ -141,6 +141,31 @@ Existing SQL, service-auth, channel-encryption, AI-provider-encryption, Meta, SM
 7. Confirm the existing queue drains, provider IDs are stored, and signed delivered/bounce test events appear.
 8. Observe the worker for 24 to 48 hours before removing the n8n email-delivery nodes.
 
+### Recovering acquisition email after a host outage
+
+- Restore the CRM with `ACQUISITION_EMAIL_WORKER_ENABLED=false` during an approved
+  recovery window. Verify the homepage, login, static assets and authenticated
+  acquisition health before enabling queue processing.
+- Check the effective server environment for `RESEND_API_KEY`,
+  `RESEND_FROM_EMAIL`, `RESEND_WEBHOOK_SECRET`, and optional `RESEND_REPLY_TO`.
+  Use a full verified mailbox or `Display Name <mailbox@example.com>` for the
+  sender. A bare domain is invalid. The worker reports invalid settings in
+  Acquisition Overview while the CRM remains available.
+- Review queued and retrying email jobs and stale processing locks before
+  enabling the worker. Reconcile previously claimed jobs against Resend by
+  provider ID or send logs. Preserve the audit rows and frozen payloads.
+  Recreate definitively rejected jobs only with explicit approval and after
+  rechecking eligibility. A retry outside the provider's 24-hour idempotency
+  window goes to reconciliation. The worker uses the queue creation time as a
+  conservative bound on the age of a previously used provider key.
+- Test in staging with an isolated queue and a mocked provider or an approved
+  inbox. Confirm one queue record, one provider acceptance ID, and a separate
+  signed delivery event. If the production queue is approved for processing,
+  enable the worker and restart once. Disabling the worker and restarting is
+  the immediate rollback. Restore the prior artifact and verified IIS
+  configuration if rolling back application code. No new migration is needed
+  for this recovery change when migration 031 is already installed.
+
 ### Apollo production deployment
 
 1. Take and verify a fresh backup of the production MSSQL database.

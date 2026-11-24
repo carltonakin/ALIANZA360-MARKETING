@@ -241,6 +241,21 @@ Confirm that the account has httpPlatformHandler enabled and that Node is
 installed at `%ProgramFiles%\nodejs\node.exe`. If SmarterASP supplies a
 different Node executable path, change only `processPath` in `web.config`.
 
+For `next2thetop.com`, check the **effective** website configuration after
+GitHub Deploy. SmarterASP can generate a different launcher from its Start
+Command setting. Preserve the working direct `node.exe` launch of
+`--env-file-if-exists=.env scripts\start-production.mjs`, the dynamic
+`%HTTP_PLATFORM_PORT%` mapping, and the site's existing environment and SWC
+settings. Record the existing launch configuration before publication.
+
+If both HTTP/1.1 and HTTP/2 negotiate TLS but time out before returning headers,
+collect the IIS site logs (status, substatus, and Win32 status), HttpPlatformHandler
+startup and exit events, and the stdout file for the same UTC request timestamp.
+Use the live `stdoutLogFile` setting to find the log. Ask SmarterASP to verify the
+Node process and assigned upstream port from the host and check pool recycling
+and resource limits. With no response headers, there is no evidence to justify
+changing HTTP/2, compression, certificates, or DNS.
+
 ## Pre-deployment validation
 
 ```powershell

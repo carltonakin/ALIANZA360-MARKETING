@@ -48,7 +48,6 @@ import {
 } from "./acquisition.mjs";
 import {
   AcquisitionEmailWorker,
-  acquisitionEmailConfiguration,
 } from "./acquisition-email.mjs";
 import {
   campaignMediaMaximumBytes,
@@ -1821,13 +1820,6 @@ export function validateServiceConfiguration(
     missing.push(
       "SERVICE_AUTH_TOKEN"
     );
-  }
-
-  const emailConfiguration = acquisitionEmailConfiguration(env);
-  if (emailConfiguration.enabled) {
-    if (!emailConfiguration.apiKey) missing.push("RESEND_API_KEY");
-    if (!emailConfiguration.from) missing.push("RESEND_FROM_EMAIL");
-    if (!emailConfiguration.webhookSecret) missing.push("RESEND_WEBHOOK_SECRET");
   }
 
   const individualSql =

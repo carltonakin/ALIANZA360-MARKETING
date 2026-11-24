@@ -70,14 +70,39 @@ test("listener startup validates only required server configuration", () => {
     () => validateServiceConfiguration({}),
     /SERVICE_AUTH_TOKEN, DB_SERVER\/DB_NAME\/DB_USER\/DB_PASSWORD/,
   );
-  assert.throws(
-    () => validateServiceConfiguration({
-      SERVICE_AUTH_TOKEN: "service-token",
-      DB_SERVER: "sql.example", DB_NAME: "crm", DB_USER: "crm_app", DB_PASSWORD: "password",
+  assert.deepEqual(validateServiceConfiguration({
+    SERVICE_AUTH_TOKEN: "service-token",
+    DB_SERVER: "sql.example", DB_NAME: "crm", DB_USER: "crm_app", DB_PASSWORD: "password",
+    ACQUISITION_EMAIL_WORKER_ENABLED: "true",
+  }), { valid: true });
+});
+
+test("invalid Resend settings isolate the email worker and leave CRM health available", async () => {
+  const app = await createSocialListenerApp({
+    env: {
+      ...serviceEnv,
       ACQUISITION_EMAIL_WORKER_ENABLED: "true",
-    }),
-    /RESEND_API_KEY, RESEND_FROM_EMAIL, RESEND_WEBHOOK_SECRET/,
-  );
+      RESEND_FROM_EMAIL: "contact.example.test",
+    },
+    repository: new InMemorySocialRepository(),
+    adapters: {},
+    logger: silentLogger,
+  });
+  try {
+    assert.equal(app.acquisitionEmailWorker.start(), false);
+    const response = await app.handle(new Request("http://listener.test/health"));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).databaseConnected, true);
+
+    const workerResponse = await app.handle(serviceRequest("/acquisition/email-worker/health"));
+    assert.equal(workerResponse.status, 200);
+    const { health } = await workerResponse.json();
+    assert.equal(health.status, "MISCONFIGURED");
+    assert.match(health.lastError, /RESEND_API_KEY.*RESEND_FROM_EMAIL.*RESEND_WEBHOOK_SECRET/);
+    assert.doesNotMatch(health.lastError, /contact\.example\.test/);
+  } finally {
+    await app.close();
+  }
 });
 
 test("status endpoint requires service authentication and never returns secrets", async () => {
