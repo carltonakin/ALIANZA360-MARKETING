@@ -19,7 +19,7 @@ the supported project-local Next.js server:
 ```text
 Install: npm ci
 Build:   npm run build
-Start:   npm start
+Start:   node server.js
 ```
 
 No global framework installation or shell-based child-process wrapper is
@@ -34,13 +34,31 @@ Configure the SmarterASP Node.js application with:
 - Node.js: `22.13.0` or a compatible Node.js 22 release
 - Install Command: `npm ci`
 - Build Command: `npm run build`
-- Start Command: `npm start`
+- Startup file: `server.js` in the repository root
+- Start Command (when the panel accepts a shell command): `node server.js`
 - Output Directory: leave empty
 - Port: do not configure; SmarterASP supplies `PORT`
 
-The deployment must include `package.json`, `package-lock.json`, `.next/` from
+If the host reports “Node startup requires a JavaScript entry file” after extraction, select `server.js` in the startup file field. The npm start script and IIS configuration both launch this same file. Confirm the build lists `/api/dashboard` and `/api/email-marketing` to verify that it includes the new CRM modules.
+
+The deployment must include `server.js`, `scripts/start-production.mjs`, `package.json`, `package-lock.json`, `.next/` from
 the hosting build, `public/`, `next.config.ts`, and the application source.
 Do not upload a local `node_modules` directory.
+
+## Email Marketing and prospect imports
+
+Apply `sql/032_email_marketing.sql` before `sql/033_prospect_groups.sql` on the target CRM database after the prior migrations. Both are included in `npm run db:setup:mssql`. The second migration connects the marketing audience to the prospect groups.
+
+Templates, audience review, Excel/CSV imports and draft campaigns work without a delivery provider. To enable delivery, set these variables on the server that runs the Social Listener. Use a verified sender and the public HTTPS origin where recipients can open landing pages and unsubscribe.
+
+```text
+MARKETING_PUBLIC_URL=https://crm.example.com
+RESEND_API_KEY=<server-side API key>
+RESEND_FROM_EMAIL=<verified sender address>
+RESEND_WEBHOOK_SECRET=<webhook signing secret>
+```
+
+Register `/api/acquisition/webhooks/resend` on that origin as the Resend event endpoint. Keep the listener running for scheduled campaigns. See [Import and group prospects](ai-acquisition.md#import-and-group-prospects) for the workflow.
 
 ## Single-app production environment variables
 
@@ -244,7 +262,7 @@ different Node executable path, change only `processPath` in `web.config`.
 For `next2thetop.com`, check the **effective** website configuration after
 GitHub Deploy. SmarterASP can generate a different launcher from its Start
 Command setting. Preserve the working direct `node.exe` launch of
-`--env-file-if-exists=.env scripts\start-production.mjs`, the dynamic
+`server.js`, the dynamic
 `%HTTP_PLATFORM_PORT%` mapping, and the site's existing environment and SWC
 settings. Record the existing launch configuration before publication.
 
@@ -307,7 +325,7 @@ After publishing, verify over the deployed HTTPS origin:
 - HTTP 502: inspect `logs/stdout*.log`; verify `npm ci` and `npm run build`
   completed and that `PORT` was not overridden.
 - `next` not recognized: confirm the committed lockfile was installed and the
-  Start Command is `npm start`; do not install Next.js globally.
+  Start Command is `node server.js`; do not install Next.js globally.
 - Missing `.next/BUILD_ID`: the production build did not finish.
 - Social API 502/503 in single-app mode: verify `SERVICE_AUTH_TOKEN`, `DB_*`,
   and `SOCIAL_LISTENER_PORT`; inspect the safe startup health message.

@@ -27,11 +27,27 @@ Files changed for this module include `.env.example`, `.env.production.example`,
 
 Configurations select an existing AI provider, reuse Company Profile ID 1, and store their own targets, sources, qualification fields, handoff policy, follow-up policy, and communication ordering. Active configurations run discovery on the acquisition timer and can also be run manually. Repeated runs are bounded by the daily prospect limit and unique prospect identities. Automatic outreach is disabled by default and requires an explicit per-configuration opt-in; its timer queues at most the configured batch size of consented, policy-allowed prospects, then follows the configured delay, maximum follow-ups, and channel ordering. Queueing does not itself deliver a message.
 
+## Import and group prospects
+
+1. Open **AI Prospecting → Prospects** and choose a configuration. A draft works. Create one in **Outreach Setup → Prospecting Rules** if needed.
+2. Choose **Import Excel or CSV**. Use an Excel workbook (XLSX or XLS) or a UTF-8 CSV with column names in the first row. Download the CSV template here for a blank starter file. Each file can be up to 5 MB, with up to 1,000 data rows and 100 columns in the chosen sheet.
+3. Pick the worksheet, check the suggested matches, and ignore unused columns. Map a company, contact name, first or last name, or email. The browser reads the workbook locally and sends only mapped data to the CRM for review.
+4. Choose a group or type new group names for the batch. To assign different groups to each person, map the **Groups** column too. Separate names with a comma, semicolon or vertical bar. Quote CSV cells that contain commas.
+5. Choose **Review prospects**. Check existing matches, combined rows, invalid addresses, fit requirements and daily limits. Confirm to save. Existing matches keep their profile information and gain the selected memberships. A mapped opt-out also applies to an existing match.
+
+Groups belong to one configuration. Select prospects in the directory to add them to a group. Filter by a group to remove members. Removing membership leaves the prospect in the CRM.
+
+## Use a group or landing page in Email Marketing
+
+In **Email Marketing → Templates → From landing pages**, find a saved page and choose **Create template** or **Use in campaign**. The email gets a copy of the visible text and supported image. A button can link to the published registration page. Interactive blocks stay on the website. Editing a template leaves the landing page unchanged.
+
+Importing a file does not grant marketing permission. Record documented permission in **Email Marketing → Audience**. In a new campaign, select the group in **Audience** and verify the eligible recipient count. The CRM excludes unsubscribed and suppressed addresses and deduplicates email addresses. Review the message on desktop and mobile, then send a test or save a draft. Sending or scheduling requires confirmation and the [delivery settings](smarterasp-deployment.md#email-marketing-and-prospect-imports).
+
 ## Discovery providers
 
 `social/acquisition.mjs` defines `searchProspects()`, `getProspectDetails()`, `enrichProspect()`, `normalizeProspect()`, and `validateProspect()`.
 
-Installed adapters are Google Places, existing/inactive CRM Leads, Landing Page activity, Instagram/Facebook inbound activity, and CSV row import. The Prospect workspace accepts a CSV with `companyName` or `businessName` and optional contact, source ID, and consent columns. Website forms, approved directories, and partner APIs are configurable placeholders; the engine reports that no adapter is installed instead of silently fabricating results.
+Installed adapters are Google Places, existing/inactive CRM Leads, Landing Page activity, Instagram/Facebook inbound activity, and manual Excel or CSV import. Website forms, approved directories, and partner APIs are configurable placeholders; the engine reports that no adapter is installed instead of silently fabricating results.
 
 Google Places uses the Text Search v1 API. It stores the Place ID as the external source ID and records Google Places as provenance for returned phone and website values. It does not invent email or social values.
 

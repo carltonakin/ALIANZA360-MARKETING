@@ -14,6 +14,8 @@ const socialConfig = await read("app/api/social/_config.ts");
 const productionEnvironment = await read(".env.production.example");
 const productionLauncher = await read("scripts/start-production.mjs");
 const webConfig = await read("web.config");
+assert.equal(packageJson.main,"server.js");
+assert.match(await read("server.js"), /startProduction\(\);/);
 
 assert.match(
   packageJson.engines?.node || "",
@@ -26,8 +28,8 @@ for (const [name, command] of Object.entries({
   "dev:local": "node scripts/start-local.mjs",
   "dev:next": "next dev",
   build: "next build",
-  start: "node --env-file-if-exists=.env scripts/start-production.mjs",
-  "start:smarterasp": "node --env-file-if-exists=.env scripts/start-production.mjs",
+  start: "node server.js",
+  "start:smarterasp": "node server.js",
 })) {
   assert.equal(
     packageJson.scripts?.[name],
@@ -145,7 +147,7 @@ assert.match(
 );
 assert.match(
   webConfig,
-  /scripts\\start-production\.mjs/i,
+  /arguments="server\.js"/i,
   "web.config must launch the production MSSQL/Next.js stack.",
 );
 assert.match(

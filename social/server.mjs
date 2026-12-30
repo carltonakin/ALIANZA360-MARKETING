@@ -40,6 +40,9 @@ import {
 } from "./ai-campaign-automation.mjs";
 import { AIImageService, campaignMediaLibrary } from "./ai-campaign-media.mjs";
 import { AuthService } from "./auth.mjs";
+import { ProspectGroups } from "./prospect-groups.mjs";
+import { EmailMarketingService } from "./email-marketing.mjs";
+import { dashboardSummary } from "./dashboard.mjs";
 import { AcquisitionSearchService, ACQUISITION_SEARCH_PROVIDERS } from "./acquisition-search.mjs";
 import {
   AcquisitionService,
@@ -2030,6 +2033,8 @@ export async function createSocialListenerApp({
       logger,
     });
 
+  const prospectGroups = new ProspectGroups(activeRepository, activeAcquisitionService);
+  const marketing = new EmailMarketingService(activeRepository, env);
   const acquisitionSearch = new AcquisitionSearchService({ repository: activeRepository, encryptionKey: aiEncryptionKey, env, fetchImpl });
 
   async function refreshConfiguredAdapters() {
@@ -2388,7 +2393,7 @@ export async function createSocialListenerApp({
           id: request.headers.get("svix-id"),
           timestamp: request.headers.get("svix-timestamp"),
           signature: request.headers.get("svix-signature"),
-        });
+        }, event => marketing.event(event));
         return json({ ok: true, ...result });
       } catch (error) {
         return json({ ok: false, error: safeMessage(error) }, Number.isInteger(error?.statusCode) ? error.statusCode : 400);
@@ -2795,6 +2800,22 @@ export async function createSocialListenerApp({
       |--------------------------------------------------------------------------
       */
 
+      if (url.pathname === "/email-marketing/unsubscribe" && request.method === "POST") {
+        await marketing.unsubscribe((await readJson(request))?.token);
+        return json({ok:true});
+      }
+      if (url.pathname === "/email-marketing" && ["GET","POST"].includes(request.method)) {
+        try {
+          return json(request.method === "GET" ? await marketing.list() : await marketing.action(await readJson(request)));
+        } catch(error) {
+          if(error?.number===208)return json({error:"Email marketing needs SQL migration 032. Contact your administrator."},503);
+          throw error;
+        }
+      }
+      if (request.method === "GET" && url.pathname === "/dashboard/summary") {
+        return json(await dashboardSummary(activeRepository, url.searchParams));
+      }
+
       if (request.method === "GET" && url.pathname === "/acquisition/overview") {
         return json({
           ok: true,
@@ -2901,6 +2922,13 @@ export async function createSocialListenerApp({
         });
       }
 
+      if (url.pathname === "/acquisition/prospects/groups") {
+        if (request.method === "GET") return json(await prospectGroups.list(url.searchParams));
+        if (request.method === "POST") return json(await prospectGroups.manage(await readJson(request)));
+      }
+      if (request.method === "POST" && url.pathname === "/acquisition/prospects/file") {
+        return json(await prospectGroups.importFile(await readJson(request)));
+      }
       if (request.method === "POST" && url.pathname === "/acquisition/prospects/import") {
         const body = await readJson(request);
         if (!Array.isArray(body.rows)) return json({ error: "CSV import rows must be supplied as an array." }, 400);
@@ -4863,7 +4891,9 @@ export async function createSocialListenerApp({
     authService:
       activeAuthService,
 
+    marketing,
     close: async () => {
+      marketing.stop();
       activeAcquisitionEmailWorker.stop?.();
       if (ownsRepository) await activeRepository.close();
     },
@@ -4940,6 +4970,7 @@ async function start() {
     await createSocialListenerApp();
 
   socialListenerApp.acquisitionEmailWorker.start();
+  socialListenerApp.marketing.start();
 
   registerCampaignMediaExpressRoutes(app, {
     env: process.env,

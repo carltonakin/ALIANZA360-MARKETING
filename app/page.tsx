@@ -12,6 +12,9 @@ import {
 import { useRouter } from "next/navigation";
 import { LandingVideoPlayer } from "./components/LandingVideoPlayer";
 import { BrandLogo } from "./components/BrandLogo";
+import { WorkspaceHeader, viewKey } from "./components/Workspace";
+import { Dashboard } from "./components/Dashboard";
+import { EmailMarketing } from "./components/EmailMarketing";
 import { LandingPageStudio } from "./components/LandingPageStudio";
 import { AICampaignManager, AISettingsPanels } from "./components/AIConfiguration";
 import { AIAcquisition, type AcquisitionView } from "./components/AIAcquisition";
@@ -359,32 +362,20 @@ type SocialBackendConfig = {
   updatedAt: string | null;
 };
 
-// Navigation configuration
-const nav = [
-  ["⌂", "Overview"],
-  ["⌁", "Funnel"],
-  ["◎", "Campaigns"],
-  ["♙", "Leads"],
-  ["▷", "Webinar"],
-  ["▱", "Landing Page Studio"],
-  ["▤", "Reports"],
-  ["◉", "Social Listener"],
-  ["⚙", "Settings"],
-];
-
-const acquisitionNav: Array<[string, AcquisitionView]> = [
-  ["✦", "Overview"],
-  ["⚑", "Acquisition Configurations"],
-  ["⌕", "Prospects"],
-  ["◌", "Conversations"],
-  ["⌁", "Search Sources"],
-  ["⇄", "Communication Settings"],
-  ["▥", "Analytics"],
-];
-
-export default function Home({ initialView = "Overview" }: { initialView?: string }) {
+export default function Home({ initialView: requested = "Overview" }: { initialView?: string }) {
+  const initialView = viewKey(requested);
   const router = useRouter();
   const [active, setActive] = useState(initialView);
+  const [emailOpen, setEmailOpen] = useState(initialView === "Email Marketing");
+  const [followFocus, setFollowFocus] = useState(0);
+  const [waiting, setWaiting] = useState(0);
+  const [replyFocus, setReplyFocus] = useState(false);
+  function navigate(view: string) {
+    if (view === "Email Marketing") setEmailOpen(true);
+    setActive(view);
+    setFollowFocus(0);
+    window.scrollTo(0, 0);
+  }
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [modal, setModal] = useState("");
@@ -778,7 +769,7 @@ export default function Home({ initialView = "Overview" }: { initialView?: strin
       const query = new URLSearchParams(window.location.search);
       const requestedView = query.get("view");
       const adminView = requestedView === "Settings" || requestedView === "User Management";
-      if (requestedView && (!adminView || auth.user.role === "ADMIN")) setActive(requestedView);
+      if (requestedView && (!adminView || auth.user.role === "ADMIN")) navigate(viewKey(requestedView));
       if (query.has("forbidden")) setToast("Administrator access is required for that area.");
       await pollNewLeads();
       void load();
@@ -1239,7 +1230,7 @@ export default function Home({ initialView = "Overview" }: { initialView?: strin
     return data;
   };
 
-  const viewLead360 = async (lead: Lead) => {
+  const viewLead360 = async (lead: Pick<Lead, "id">, reply = false) => {
     if (!(typeof lead.id === "string" && lead.id.startsWith("social:"))) {
       notify("The 360 timeline is available for SQL-backed social leads");
       return;
@@ -1247,6 +1238,7 @@ export default function Home({ initialView = "Overview" }: { initialView?: strin
     setBusy(true);
     try {
       await refreshLead360(lead.id);
+      setReplyFocus(reply);
       setModal("lead360");
     } catch (error) {
       notify(error instanceof Error ? error.message : "Could not load the lead timeline");
@@ -1255,114 +1247,23 @@ export default function Home({ initialView = "Overview" }: { initialView?: strin
     }
   };
 
-  const totalValue = leads.reduce((n, l) => n + l.value, 0);
-
   return (
-    <main className={`app-shell ${collapsed ? "is-collapsed" : ""}`}>
-      <aside className="sidebar">
-        <div className="brand-row">
-          <BrandLogo className="brand-logo-full" />
-          <BrandLogo variant="mark" className="brand-logo-mark" />
-          <button
-            className="collapse"
-            onClick={() => setCollapsed(!collapsed)}
-          >
-            ‹
-          </button>
-        </div>
-        <nav>
-          <p className="nav-label">WORKSPACE</p>
-          {nav.slice(0, 8).map(([i, n]) => (
-            <button
-              key={n}
-              className={active === n ? "active" : ""}
-              onClick={() => setActive(n)}
-            >
-              <span className="nav-icon">{i}</span>
-              <span>{n}</span>
-              {n === "Leads" && <b>{totalLeadCount ?? leads.length}</b>}
-            </button>
-          ))}
-          <p className="nav-label second">AI ACQUISITION</p>
-          {acquisitionNav.map(([icon, name]) => {
-            const key = `AI Acquisition: ${name}`;
-            return <button key={key} className={active === key ? "active" : ""} onClick={() => setActive(key)}>
-              <span className="nav-icon">{icon}</span><span>{name}</span>
-            </button>;
-          })}
-          <p className="nav-label second">SYSTEM</p>
-          {authUser?.role === "ADMIN" && <>
-            <button
-              className={active === "Settings" ? "active" : ""}
-              onClick={() => setActive("Settings")}
-            >
-              <span className="nav-icon">⚙</span>
-              <span>Settings</span>
-            </button>
-            <button
-              className={active === "User Management" ? "active" : ""}
-              onClick={() => setActive("User Management")}
-            >
-              <span className="nav-icon">♙</span>
-              <span>User Management</span>
-            </button>
-          </>}
-        </nav>
-        <div className="ai-card">
-          <div className="ai-orb">✦</div>
-          <div>
-            <strong>AI Agent is active</strong>
-            <small>
-              {connected ? "Listening across 3 channels" : "Ready for connections"}
-            </small>
-          </div>
-          <i />
-        </div>
-        <div className="profile">
-          <div className="avatar">{authUser?.username.slice(0, 2).toUpperCase() || "…"}</div>
-          <div>
-            <strong>{authUser?.username || "Loading…"}</strong>
-            <small>{authUser?.role || "Authenticated user"}</small>
-          </div>
-          <button className="logout-button" onClick={async () => {
-            setBusy(true);
-            await fetch("/api/auth/logout", { method: "POST" }).catch(() => null);
-            router.replace("/login");
-          }} disabled={busy}>Sign out</button>
-        </div>
-      </aside>
+    <main className={`app-shell crm-shell ${collapsed ? "crm-compact" : ""}`}>
+      <WorkspaceHeader brand={<><BrandLogo className="crm-wordmark"/><BrandLogo variant="mark" className="crm-mark"/></>}
+        active={active} user={authUser} collapsed={collapsed} collapse={()=>setCollapsed(!collapsed)}
+        navigate={navigate} leads={leads} campaigns={campaigns} count={totalLeadCount} waiting={waiting}
+        followUps={()=>{setActive("Overview");setFollowFocus(n=>n+1)}}
+        openLead={lead=>void viewLead360(lead)}
+        openCampaign={campaign=>{navigate("Campaigns");setEditingCampaign(campaign);setCampaignSaveError("");setCampaignPublishDefault(datetimeLocalValue(campaign.publishDateTime));setModal("campaign")}}
+        signOut={async()=>{await fetch("/api/auth/logout",{method:"POST"});router.replace("/login")}}/>
       <section className="workspace">
-        <header className="topbar">
-          <div>
-            <p>NEXT2THETOP CRM</p>
-            <h1>{active}</h1>
-          </div>
-          <div className="top-actions">
-            <label className="search">
-              <span>⌕</span>
-              <input placeholder="Search leads, campaigns..." />
-            </label>
-            <button
-              className="primary"
-              onClick={() => {
-                setActive("Campaigns");
-                setModal("ai");
-              }}
-            >
-              ✦ Create with AI
-            </button>
-          </div>
-        </header>
         <div className="content">
           {dataError && <p className="backend-config-message" role="alert">{dataError}</p>}
           {active === "Overview" && (
-            <Overview
-              totalLeadCount={totalLeadCount ?? leads.length}
-              campaigns={campaigns}
-              totalValue={totalValue}
-              setActive={setActive}
-            />
+            <Dashboard user={authUser?.username} refresh={leads} focus={followFocus} onWaiting={setWaiting}
+              open={(id,reply)=>void viewLead360({id},reply)} add={()=>{setEditingLead(null);setModal("lead")}}/>
           )}
+          {emailOpen && <div hidden={active !== "Email Marketing"}><EmailMarketing pages={pages} visible={active === "Email Marketing"}/></div>}
           {active === "Leads" && (
             <Leads
               leads={leads}
@@ -1379,6 +1280,7 @@ export default function Home({ initialView = "Overview" }: { initialView?: strin
           )}
           {active === "Campaigns" && (
             <Campaigns
+              createWithAI={()=>setModal("ai")}
               rows={campaigns}
               onCreate={() => {
                 setCampaignSaveError("");
@@ -1506,7 +1408,7 @@ export default function Home({ initialView = "Overview" }: { initialView?: strin
             {modal === "webinar" && <WebinarForm key={editingWebinar?.id || "new"} webinar={editingWebinar} submit={submit} busy={busy} campaigns={campaigns} pages={pages} />}
             {modal === "ai" && <AiDraftForm busy={busy} setBusy={setBusy} onSaved={async (message) => { await load(); setModal(""); notify(message); }} />}
             {modal === "lead360" && unifiedLead && (
-              <Lead360View data={unifiedLead} onRefresh={() => refreshLead360(unifiedLead.lead.id)} />
+              <Lead360View data={unifiedLead} focusReply={replyFocus} onRefresh={async () => { const next=await refreshLead360(unifiedLead.lead.id); if(!next.interactions.some(item=>item.responseStatus==="PENDING"&&item.direction==="OUTBOUND")) void load(); return next; }} />
             )}
           </div>
         </div>
@@ -1514,126 +1416,6 @@ export default function Home({ initialView = "Overview" }: { initialView?: strin
       {toast && <div className="toast">✓ {toast}</div>}
       {newLeadToast && <div className="toast new-lead-toast" role="status">{newLeadToast}<button type="button" aria-label="Dismiss new lead notification" onClick={() => { if (newLeadToastTimer.current !== null) window.clearTimeout(newLeadToastTimer.current); setNewLeadToast(""); }}>Close</button></div>}
     </main>
-  );
-}
-
-function Overview({
-  totalLeadCount,
-  campaigns,
-  totalValue,
-  setActive,
-}: {
-  totalLeadCount: number;
-  campaigns: Campaign[];
-  totalValue: number;
-  setActive: (x: string) => void;
-}) {
-  return (
-    <>
-      <section className="welcome">
-        <div>
-          <h2>Your growth engine is ready.</h2>
-          <p>Track every contact from social conversation to paid subscription.</p>
-        </div>
-        <span className="system-badge">● ALL SYSTEMS READY</span>
-      </section>
-      <section className="metric-grid">
-        {[
-          [
-            "♙",
-            "Total leads",
-            totalLeadCount,
-            "+24.8%",
-            "coral",
-          ],
-          [
-            "◈",
-            "Conversion rate",
-            "18.6%",
-            "+8.2%",
-            "violet",
-          ],
-          [
-            "＄",
-            "Pipeline value",
-            `$${totalValue.toLocaleString()}`,
-            "+31.5%",
-            "mint",
-          ],
-          [
-            "◎",
-            "Active campaigns",
-            campaigns.filter((x) => ["active", "production"].includes(x.status.toLowerCase())).length,
-            "Live",
-            "amber",
-          ],
-        ].map(([i, n, v, d, c]) => (
-          <article key={n as string}>
-            <div className="metric-top">
-              <span className={`metric-icon ${c as string}`}>{i}</span>
-              <em>{d}</em>
-            </div>
-            <p>{n}</p>
-            <h3>{v}</h3>
-            <small>Live CRM data</small>
-          </article>
-        ))}
-      </section>
-      <section className="main-grid">
-        <article className="panel funnel-panel">
-          <div className="panel-head">
-            <div>
-              <h3>Marketing funnel</h3>
-              <p>Audience to subscription journey</p>
-            </div>
-            <button
-              className="ghost"
-              onClick={() => setActive("Funnel")}
-            >
-              Manage funnel →
-            </button>
-          </div>
-          <div className="funnel-bars">
-            {[
-              ["Social reach", 84200, 100],
-              ["Engaged", 12800, 62],
-              ["Leads", totalLeadCount, 40],
-              ["Webinar", Math.round(totalLeadCount * 0.48), 25],
-              ["Customers", Math.round(totalLeadCount * 0.18), 12],
-            ].map(([n, v, w]) => (
-              <div key={n as string}>
-                <span>{n}</span>
-                <i>
-                  <b style={{ width: `${(w as number) * 1}%` }} />
-                </i>
-                <strong>{Number(v).toLocaleString()}</strong>
-              </div>
-            ))}
-          </div>
-        </article>
-        <article className="panel ai-panel">
-          <div className="panel-head">
-            <div>
-              <h3>AI Growth Agent</h3>
-              <p>Live intelligence</p>
-            </div>
-            <span className="live">● LIVE</span>
-          </div>
-          <div className="insight-tag">✦ OPPORTUNITY DETECTED</div>
-          <h4>Your wellness audience is 2.4× more active right now.</h4>
-          <p className="body-copy">
-            Conversation intent is peaking around &ldquo;team burnout.&rdquo; Create a focused
-            campaign while interest is high.
-          </p>
-          <button
-            className="dark-button"
-            onClick={() => setActive("Campaigns")}
-          >
-            Create campaign now →
-          </button>
-        </article>
-      </section>
-    </>
   );
 }
 
@@ -1659,7 +1441,7 @@ function Leads({
   return (
     <>
       <ModuleHead
-        title="Lead CRM"
+        title="Leads"
         sub="Every lead, conversation and next step in one place"
         action="+ Add lead"
         click={onAdd}
@@ -1717,6 +1499,7 @@ function Leads({
 }
 
 function Campaigns({
+  createWithAI,
   rows,
   onCreate,
   onEdit,
@@ -1725,6 +1508,7 @@ function Campaigns({
   bufferChannels,
   busy,
 }: {
+  createWithAI: () => void;
   rows: Campaign[];
   onCreate: () => void;
   onEdit: (campaign: Campaign) => void;
@@ -1736,11 +1520,12 @@ function Campaigns({
   return (
     <>
       <ModuleHead
-        title="Campaign Studio"
-        sub="Create SQL-backed campaigns and schedule every social post through Buffer"
-        action="New Buffer campaign"
+        title="Social Campaigns"
+        sub="Create and schedule posts across connected social channels."
+        action="New social campaign"
         click={onCreate}
       />
+      <button className="crm-secondary crm-ai-create" onClick={createWithAI}>Create campaign with AI</button>
       <AICampaignManager bufferChannels={bufferChannels} onCampaignsChanged={onRefresh} onEditCampaign={(campaignId) => {
         const campaign = rows.find((item) => String(item.id) === String(campaignId));
         if (campaign) onEdit(campaign);
@@ -1824,13 +1609,16 @@ function Campaigns({
 }
 
 function Lead360View({
+  focusReply,
   data,
   onRefresh,
 }: {
+  focusReply: boolean;
   data: UnifiedLead;
   onRefresh: () => Promise<UnifiedLead>;
 }) {
   const deviceTimeZone = useDeviceTimeZone();
+  useEffect(()=>{if(focusReply)document.querySelector<HTMLTextAreaElement>(".instagram-reply-composer textarea")?.focus()},[focusReply]);
   const inboundTargets = data.interactions
     .filter((item) =>
       item.platform === "instagram" &&
@@ -2160,7 +1948,7 @@ function Funnel({ leads }: { leads: Lead[] }) {
   return (
     <>
       <ModuleHead
-        title="Sales Funnel"
+        title="Sales Pipeline"
         sub="Move leads through the complete webinar conversion journey"
       />
       <div className="kanban">
@@ -2210,7 +1998,7 @@ function LandingPages({
   return (
     <>
       <ModuleHead
-        title="Landing Page Studio"
+        title="Landing Pages"
         sub="Build, preview, publish and measure modular conversion pages"
         action="+ Build page"
         click={onCreate}
@@ -2279,7 +2067,7 @@ function Webinar({
   return (
     <>
       <ModuleHead
-        title="Webinar Center"
+        title="Webinars"
         sub="Turn captured leads into subscribers with an immediate video experience"
         action="+ New webinar"
         click={onCreate}
@@ -2429,7 +2217,7 @@ function Social({
   return (
     <>
       <ModuleHead
-        title="Social Listener"
+        title="Social Listening"
         sub="Monitor intent, normalize conversations and route qualified prospects into CRM"
       />
 
@@ -4128,7 +3916,7 @@ function AiDraftForm({
   return (
     <form onSubmit={submitAi}>
       <span className="insight-tag">AI STRUCTURED DRAFT</span>
-      <h2>Create with AI</h2>
+      <h2>Create campaign with AI</h2>
       <p>{message}</p>
       <label>Record type<select name="entity" defaultValue="campaign"><option value="campaign">Campaign</option><option value="landing_page">Landing page</option><option value="webinar">Webinar</option></select></label>
       <label>Brief<textarea name="brief" placeholder="Describe the offer, audience, tone, call to action, and required details." required /></label>

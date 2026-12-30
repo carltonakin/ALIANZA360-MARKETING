@@ -457,11 +457,12 @@ export class AcquisitionEmailWorker {
     }
   }
 
-  async handleWebhook(rawBody, headers) {
+  async handleWebhook(rawBody, headers, onMarketingEvent) {
     const event = this.adapter.verifyWebhook(rawBody, headers);
     const eventType = clean(event?.type, 64).toLowerCase();
     if (!RESEND_EMAIL_EVENTS.has(eventType)) return { ignored: true, eventType };
     const tags = event?.data?.tags && typeof event.data.tags === "object" ? event.data.tags : {};
+    if (tags[ACQUISITION_TAG_NAME] === "email_marketing" && onMarketingEvent) return onMarketingEvent(event);
     if (clean(tags[ACQUISITION_TAG_NAME], 256) !== ACQUISITION_TAG_VALUE) {
       return { ignored: true, eventType, reason: "foreign_application" };
     }

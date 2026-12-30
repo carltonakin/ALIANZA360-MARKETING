@@ -238,7 +238,7 @@ async function main() {
 const invokedPath = process.argv[1]
   ? pathToFileURL(path.resolve(process.argv[1])).href
   : "";
-if (import.meta.url === invokedPath) {
+export function startProduction() {
   process.once("SIGINT", () => shutdown(0));
   process.once("SIGTERM", () => shutdown(0));
   main().catch((error) => {
@@ -246,3 +246,5 @@ if (import.meta.url === invokedPath) {
     shutdown(1);
   });
 }
+
+if (import.meta.url === invokedPath) startProduction();

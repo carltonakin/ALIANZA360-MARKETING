@@ -3,6 +3,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AI_ACQUISITION_SOURCES } from "../../lib/acquisition-ai-sources.mjs";
 
+import { ProspectDirectory } from "./ProspectDirectory";
+import { viewTitle } from "./Workspace";
+
 export type AcquisitionView = "Overview" | "Acquisition Configurations" | "Prospects" | "Conversations" | "Search Sources" | "Communication Settings" | "Analytics";
 type AIProvider = { id: number; providerName: string; providerCode: string; enabled: boolean };
 type SearchSource = { sourceCode: string; enabled: boolean; priority: number; settings: Record<string, unknown> };
@@ -50,7 +53,7 @@ const SOURCE_NAMES: Record<string, string> = {
   INSTAGRAM_INBOUND: "Instagram inbound activity",
   FACEBOOK_INBOUND: "Facebook inbound activity",
   WEBSITE_FORMS: "Website forms",
-  CSV_IMPORT: "CSV prospect import",
+  CSV_IMPORT: "File import",
   BUSINESS_DIRECTORY: "Approved business directories",
   PARTNER_API: "Partner/API data sources",
   ...Object.fromEntries(AI_ACQUISITION_SOURCES.map((source) => [source.code, source.name])),
@@ -163,43 +166,6 @@ function statusClass(status: string) {
   return "new";
 }
 
-function parseProspectCsv(content: string): Record<string, string>[] {
-  const records: string[][] = [];
-  let record: string[] = [];
-  let field = "";
-  let quoted = false;
-  for (let index = 0; index < content.length; index += 1) {
-    const character = content[index];
-    if (character === '"') {
-      if (quoted && content[index + 1] === '"') { field += '"'; index += 1; }
-      else quoted = !quoted;
-    } else if (character === "," && !quoted) {
-      record.push(field.trim()); field = "";
-    } else if ((character === "\n" || character === "\r") && !quoted) {
-      if (character === "\r" && content[index + 1] === "\n") index += 1;
-      record.push(field.trim()); field = "";
-      if (record.some(Boolean)) records.push(record);
-      record = [];
-    } else field += character;
-  }
-  if (quoted) throw new Error("CSV contains an unclosed quoted field.");
-  record.push(field.trim());
-  if (record.some(Boolean)) records.push(record);
-  const [headers, ...data] = records;
-  const names: Record<string, string> = {
-    companyname: "companyName", businessname: "companyName", contactname: "contactName",
-    industry: "industry", location: "location", website: "website", email: "email",
-    businessemail: "email", phone: "phone", businessphone: "phone", whatsappnumber: "whatsAppNumber",
-    instagram: "instagram", facebook: "facebook", x: "x", externalsourceid: "externalSourceId",
-    sourceurl: "sourceUrl", consentstatus: "consentStatus", optedout: "optedOut",
-  };
-  const columns = (headers || []).map((header) => names[header.replace(/^\uFEFF/, "").replace(/[^a-z0-9]/gi, "").toLowerCase()] || "");
-  if (!columns.includes("companyName")) throw new Error("CSV requires a companyName or businessName column.");
-  if (data.length > 1000) throw new Error("Import at most 1,000 prospect rows at a time.");
-  return data.map((values) => Object.fromEntries(columns.map((name, index) => [name, values[index] || ""]).filter(([name]) => name)))
-    .filter((row) => row.companyName);
-}
-
 export function AIAcquisition({ view }: { view: AcquisitionView }) {
   const [configurations, setConfigurations] = useState<AcquisitionConfiguration[]>([]);
   const [prospects, setProspects] = useState<Prospect[]>([]);
@@ -226,13 +192,13 @@ export function AIAcquisition({ view }: { view: AcquisitionView }) {
           setConfigurations((data.configurations || []).map(withAvailableSources));
           setSelectedConfigurationId((current) => current || data.configurations?.[0]?.id || null);
         }),
-        loadPart("Prospects", api<{ prospects: Prospect[] }>("prospects?limit=500"), (data) => setProspects(data.prospects || [])),
-        loadPart("Conversations", api<{ conversations: Conversation[] }>("conversations?limit=500"), (data) => setConversations(data.conversations || [])),
-        loadPart("Manual tasks", api<{ tasks: ManualTask[] }>("manual-tasks"), (data) => setManualTasks(data.tasks || [])),
-        loadPart("Overview", api<{ overview: Overview }>("overview"), (data) => setOverview(data.overview || {})),
-        loadPart("Analytics", api<{ analytics: Analytics }>("analytics"), (data) => setAnalytics(data.analytics || { overview: {}, sources: [], channels: [], configurations: [] })),
-        loadPart("Email worker", api<{ health: EmailWorkerHealth }>("email-worker/health"), (data) => setEmailWorkerHealth(data.health || null)),
-        loadPart("AI providers", aiProviderOptions(), setProviders),
+        view === "Conversations" ? loadPart("Prospects", api<{ prospects: Prospect[] }>("prospects?limit=500"), (data) => setProspects(data.prospects || [])) : null,
+        view === "Conversations" ? loadPart("Conversations", api<{ conversations: Conversation[] }>("conversations?limit=500"), (data) => setConversations(data.conversations || [])) : null,
+        view === "Overview" ? loadPart("Manual tasks", api<{ tasks: ManualTask[] }>("manual-tasks"), (data) => setManualTasks(data.tasks || [])) : null,
+        view === "Overview" ? loadPart("Overview", api<{ overview: Overview }>("overview"), (data) => setOverview(data.overview || {})) : null,
+        view === "Analytics" ? loadPart("Analytics", api<{ analytics: Analytics }>("analytics"), (data) => setAnalytics(data.analytics || { overview: {}, sources: [], channels: [], configurations: [] })) : null,
+        view === "Overview" ? loadPart("Email worker", api<{ health: EmailWorkerHealth }>("email-worker/health"), (data) => setEmailWorkerHealth(data.health || null)) : null,
+        view === "Acquisition Configurations" ? loadPart("AI providers", aiProviderOptions(), setProviders) : null,
       ]);
       setError(failures.filter((failure): failure is string => Boolean(failure)).join(" "));
     } catch (loadError) {
@@ -240,7 +206,7 @@ export function AIAcquisition({ view }: { view: AcquisitionView }) {
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [view]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 0);
@@ -306,7 +272,7 @@ export function AIAcquisition({ view }: { view: AcquisitionView }) {
 
   return <div className="acquisition-module">
     <div className="module-head">
-      <div><span className="insight-tag">INDEPENDENT MODULE</span><h2>AI Acquisition · {view}</h2><p>Discover, qualify, and convert prospects without changing Campaigns or the existing Lead lifecycle.</p></div>
+      <div><span className="insight-tag">AI PROSPECTING</span><h2>{viewTitle("AI Acquisition: "+view)}</h2><p>Find potential customers, start conversations and convert qualified prospects into leads.</p></div>
       <div className="acquisition-head-actions">{configurationPicker}<span className="system-badge">MSSQL source of truth</span></div>
     </div>
     {error && <p className="acquisition-alert error" role="alert">{error}</p>}
@@ -322,17 +288,10 @@ export function AIAcquisition({ view }: { view: AcquisitionView }) {
     {view === "Acquisition Configurations" && <ConfigurationView configurations={configurations} editing={editing}
       setEditing={setEditing} providers={providers} busy={busy} save={saveConfiguration} />}
 
-    {view === "Prospects" && <ProspectsView prospects={prospects.filter((item) => !selected || item.acquisitionConfigurationId === selected.id)}
-      busy={busy} onContact={(id) => mutate("prospects/contact", { prospectId: id }, "Highest-priority allowed contact queued.")}
+    {view === "Prospects" && <ProspectDirectory key={selected?.id||0} config={selected} busy={busy} sources={SOURCE_NAMES} onRefresh={load}
+      onContact={(id) => mutate("prospects/contact", { prospectId: id }, "Highest-priority allowed contact queued.")}
       onConvert={(id) => mutate("prospects/convert", { prospectId: id }, "Prospect matched or created in the existing Lead system.")}
-      onDiscover={() => selected && mutate("discover", { configurationId: selected.id }, "Discovery run completed.")}
-      onImport={async (file) => {
-        if (!selected) throw new Error("Create an acquisition configuration before importing prospects.");
-        if (file.size > 1_000_000) throw new Error("The CSV must be 1 MB or smaller.");
-        const rows = parseProspectCsv(await file.text());
-        if (!rows.length) throw new Error("The CSV has no prospect rows.");
-        await mutate("prospects/import", { configurationId: selected.id, rows }, "CSV prospect import completed.");
-      }} />}
+      onDiscover={() => selected && mutate("discover", { configurationId: selected.id }, "Discovery run completed.")} />}
 
     {view === "Conversations" && <ConversationsView conversations={conversations.filter((item) => !selected || prospects.find((prospect) => prospect.id === item.prospectId)?.acquisitionConfigurationId === selected.id)} />}
 
@@ -551,27 +510,6 @@ function ApolloProviderPanel({ configuration, busy, onEnrich }: { configuration:
     <div className="card-actions"><button disabled={busy || loading} onClick={test}>Test Connection</button><button disabled={busy || loading || !status.configured} onClick={onEnrich}>Run Eligible Enrichment</button><button disabled={loading} onClick={() => void load()}>Refresh Usage</button></div>
     {(detail || status.searchAccessMessage) && <p className={`acquisition-alert ${status.searchAccessAuthorized === false || !(detail || "").includes("succeeded") ? "error" : "success"}`}>{detail || status.searchAccessMessage}</p>}
     <details><summary>Recent Apollo requests and errors</summary>{(usage.requests || []).slice(0, 20).map((request) => <p key={request.id}><strong>{humanize(request.requestKind)}</strong> · {humanize(request.status)} · {request.successCount}/{request.requestedCount} records · {request.creditsConsumed} credits{request.errorMessage ? ` · ${request.errorMessage}` : ""}</p>)}</details>
-  </section>;
-}
-
-function ProspectsView({ prospects, busy, onContact, onConvert, onDiscover, onImport }: { prospects: Prospect[]; busy: boolean; onContact: (id: number) => void; onConvert: (id: number) => void; onDiscover: () => void; onImport: (file: File) => Promise<void> }) {
-  const [importError, setImportError] = useState("");
-  return <section className="panel data-panel acquisition-data-panel"><div className="acquisition-table-title"><div><h3>Prospect workspace</h3><p>Prospects remain separate from Leads until conversion criteria are met.</p></div><div className="acquisition-head-actions"><label className="acquisition-picker">Import CSV<input type="file" accept=".csv,text/csv" disabled={busy} onChange={async (event) => {
-    const file = event.currentTarget.files?.[0];
-    if (!file) return;
-    setImportError("");
-    try { await onImport(file); } catch (error) { setImportError(error instanceof Error ? error.message : "CSV import failed."); }
-    event.currentTarget.value = "";
-  }} /></label><button className="primary" disabled={busy} onClick={onDiscover}>Run discovery</button></div></div>
-    {importError && <p className="acquisition-alert error" role="alert">{importError}</p>}
-    <div className="acquisition-table acquisition-prospect-cols table-head"><span>Prospect</span><span>Source</span><span>Fit</span><span>Status</span><span>Contact</span><span>Actions</span></div>
-    {prospects.map((prospect) => <div className="acquisition-table acquisition-prospect-cols" key={prospect.id}>
-      <span className="contact"><i>{prospect.companyName.slice(0, 2).toUpperCase()}</i><b>{prospect.companyName}<small>{prospect.contactName || prospect.location || "No contact name"}</small></b></span>
-      <span>{SOURCE_NAMES[prospect.source] || humanize(prospect.source)}{prospect.metadata?.discoveries?.filter((item) => /^https:\/\//i.test(item.sourceUrl)).map((item) => <small key={`${item.source}:${item.sourceUrl}`}><a href={item.sourceUrl} target="_blank" rel="noopener noreferrer">{SOURCE_NAMES[item.source] || item.source} evidence</a></small>)}</span><strong>{prospect.fitScore}/100</strong><span className={`status ${statusClass(prospect.status)}`}>{humanize(prospect.status)}</span>
-      <span className="acquisition-contact-stack"><small>{prospect.email || prospect.phone || prospect.instagram || prospect.website || "Not contactable"}</small></span>
-      <span className="acquisition-row-actions"><button disabled={busy || prospect.status === "DO_NOT_CONTACT" || Boolean(prospect.convertedLeadId)} onClick={() => onContact(prospect.id)}>Queue contact</button><button disabled={busy || Boolean(prospect.convertedLeadId)} onClick={() => onConvert(prospect.id)}>{prospect.convertedLeadId ? "Converted" : "Convert to Lead"}</button></span>
-    </div>)}
-    {!prospects.length && <div className="empty"><span>⌕</span><h3>No prospects discovered</h3><p>Run an enabled source or import prospect rows after creating a configuration.</p></div>}
   </section>;
 }
 
