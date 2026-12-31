@@ -202,7 +202,13 @@ test("dashboard exposes social listener configuration and live diagnostics", asy
   assert.match(directory,/Last intent and AI response/);
   assert.match(directory,/row\.crmNotes/);
   assert.match(directory,/row\.intent/);
-  assert.match(directory,/<th>Name<\/th><th>First source<\/th><th>Stage<\/th>/);
+  assert.match(directory,/<th>Primary lead<\/th><th>Company<\/th><th>First source<\/th><th>Stage<\/th>/);
+  assert.match(directory,/Additional contacts/);
+  assert.match(directory,/Add contact/);
+  assert.match(page,/label="First name" name="firstName"/);
+  assert.match(page,/label="Last name" name="lastName"/);
+  assert.match(page,/label="Company" name="company"/);
+  assert.match(page,/label="Primary email"/);
   assert.match(directory,/Latest activity/);
   assert.match(directory,/onDrop=/);
   assert.match(page, /Lead updated successfully/i);

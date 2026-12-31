@@ -4832,12 +4832,8 @@ export async function createSocialListenerApp({
         })
       );
 
-      const status =
-        Number.isInteger(
-          error?.statusCode
-        )
-          ? error.statusCode
-          : 500;
+      const status = error?.number===53703 ? 409 :
+        Number.isInteger(error?.statusCode) ? error.statusCode : 500;
 
       if (status >= 500 && request.method === "POST" && url.pathname === "/acquisition/configurations") {
         return json({

@@ -59,7 +59,7 @@ export function ImportProspects({config,groups,onClose,onSaved,initialGroup,lead
     setError("");setBusy(true);
     try{
       const chosen=mapping.filter(Boolean);
-      if(!chosen.some(key=>["companyName","contactName","firstName","lastName","email"].includes(key)))throw new Error("Map at least a name, company or email column.");
+      if(!chosen.some(key=>["companyName","contactName","firstName","lastName","email",...(direct?["phone","instagram"]:[])].includes(key)))throw new Error(direct?"Map an email, phone or Instagram column.":"Map at least a name, company or email column.");
       if(new Set(chosen).size!==chosen.length)throw new Error("Map each field once. Set any duplicate columns to Ignore.");
       const result=await request<Review>(direct?"leads":"file",{action:direct?(apply?"importLeads":"reviewLeads"):(apply?"import":"review"),configurationId:config?.id,
         tags:groupNames([...tagList,newTags]),

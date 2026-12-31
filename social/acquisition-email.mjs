@@ -389,6 +389,12 @@ export class AcquisitionEmailWorker {
         payload = frozen?.emailPayload || payload;
       }
     }
+    if (this.repository?.isPrimaryAcquisitionEmail &&
+        !await this.repository.isPrimaryAcquisitionEmail(attempt.prospectId,attempt.contactValue)) {
+      throw Object.assign(new Error("The queued email no longer matches a contactable primary address. Review the lead before sending."), {
+        code:"PRIMARY_EMAIL_CHANGED",retryable:false,
+      });
+    }
     return normalizePayload(payload, attempt.contactValue);
   }
 

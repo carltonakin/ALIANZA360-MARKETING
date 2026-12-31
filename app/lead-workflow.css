@@ -29,3 +29,17 @@
 .lf-reply small{color:#68627b}.lf-answer{background:#eefaf6}.lf-reply a{color:#5831c7}
 .lf .lf-filter{flex-wrap:wrap}.lf .lf-filter select{max-width:220px}
 @media(max-width:780px){.lf-segments{grid-template-columns:minmax(0,1fr)}.lf .lf-filter select,.lf-tags :is(input,select){max-width:100%}}
+
+.lf .lf-profile,.lf .lf-people{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:16px;margin:12px 0}
+.lf dl.lf-profile{background:#f6f9fc;border-radius:12px;padding:18px}
+.lf .lf-profile>div,.lf .lf-people article{min-width:0;overflow-wrap:anywhere}
+.lf .lf-profile dt,.lf .lf-people dt{color:#64748b;font-size:12px;font-weight:600}
+.lf .lf-profile dd,.lf .lf-people dd{margin:3px 0 0;font-size:14px;white-space:pre-line}
+.lf .lf-company{max-width:210px;overflow-wrap:anywhere;white-space:normal}
+.lf .lf-people article,.lf .lf-contact-form{background:#fff;border:1px solid #dfe7f1;border-radius:12px;padding:16px}
+.lf .lf-people article{display:flex;flex-direction:column;gap:5px}
+.lf .lf-people article dl{display:grid;gap:8px;margin:8px 0 12px}
+.lf .lf-people article .em-actions{margin-top:auto}
+.lf .lf-contact-form .lf-profile{grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+.lf .lf-contact-form :is(input,textarea){width:100%;min-width:0}
+.lf .lf-contacts p{margin:6px 0;color:#52627a}

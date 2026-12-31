@@ -1,3 +1,6 @@
+import {leadProfile} from "../lib/lead-profile.mjs";
+import {contactFields,leadContacts} from "../social/lead-contacts.mjs";
+import {AcquisitionEmailWorker} from "../social/acquisition-email.mjs";
 import {assessReply,replyPrompt} from "../social/email-assistant.mjs";
 import {tagNames} from "../social/lead-tags.mjs";
 import test from "node:test";
@@ -169,4 +172,38 @@ test("audience preview includes all matching addresses but only eligible unique 
  const result=await service.action({action:"audience"});
  assert.equal(result.count,1);assert.equal(result.matched,5);
  assert.deepEqual(result.sample,[{email:"one@example.invalid",firstName:"Sam"}]);
+});
+
+test("legacy names and known handles populate only their own channels",()=>{
+ const profile=leadProfile({name:"Jamie de la Torre",source:"Instagram",socialUsername:"@shop"});
+ assert.equal(profile.firstName,"Jamie");assert.equal(profile.lastName,"de la Torre");
+ assert.equal(profile.displayCompany,"@shop");assert.equal(profile.instagram,"@shop");
+ assert.equal(profile.x,"");assert.equal(profile.facebook,"");
+ assert.equal(leadProfile({source:"Instagram",facebook:"fb",socialUsername:"fb"}).instagram,"");
+ assert.equal(leadProfile({source:"X",socialUsername:"@handle"}).x,"@handle");
+ const unknown=leadProfile({name:"Instagram user",source:"Instagram",id:"social:12"});
+ assert.equal(unknown.name,"Lead #12");assert.equal(unknown.instagram,"");assert.equal(unknown.firstName,"");
+ assert.equal(leadProfile({name:"Design Co",company:"Design Co"}).firstName,"");
+});
+test("additional contact changes are authenticated, scoped to the lead and validated",async()=>{
+ assert.throws(()=>contactFields({name:"   "}),/name/);
+ assert.throws(()=>contactFields({name:"M",email:"invalid"}),/email/);
+ assert.equal(contactFields({name:" B ",email:"B@EXAMPLE.COM"}).email,"b@example.com");
+ await assert.rejects(leadContacts({}, {action:"contacts",id:1},null),/Sign in/);
+ const user={isActive:true,username:"qa"};
+ await assert.rejects(leadContacts({}, {action:"archiveContact",id:1,contactId:2},user),/Refresh/);
+ const mail={query:async(sql,params)=>{
+  assert.match(sql,/LeadId=@lead AND ContactId=@changed AND Revision=@revision/);
+  assert.equal(params.lead,1);assert.equal(params.contact,2);assert.equal(params.revision,4);
+  assert.doesNotMatch(sql,/UPDATE dbo.Leads|MarketingEmailRecipients/);
+  throw Object.assign(new Error("Contact changed"),{number:53702});
+ }};
+ await assert.rejects(leadContacts(mail,{action:"saveContact",id:1,contactId:2,name:"Ben",revision:4},user),{statusCode:409});
+});
+test("marketing retains the primary identity and acquisition delivery stops for a stale address",async()=>{
+ const service=new EmailMarketingService({},{});
+ assert.deepEqual(await service.audience({},[{id:42,firstName:"Ana",email:"a@example.com",permission:"Subscribed",contacts:[{email:"other@example.com"}]}]),
+  [{leadId:42,email:"a@example.com",firstName:"Ana"}]);
+ const worker=new AcquisitionEmailWorker({env:{},repository:{isPrimaryAcquisitionEmail:async(id,email)=>{assert.equal(id,3);assert.equal(email,"old@example.com");return false}}});
+ await assert.rejects(worker.prepareAttempt({prospectId:3,contactValue:"old@example.com",emailPayload:{to:"old@example.com"}}),{code:"PRIMARY_EMAIL_CHANGED",retryable:false});
 });

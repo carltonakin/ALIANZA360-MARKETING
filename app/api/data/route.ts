@@ -67,14 +67,16 @@ export async function POST(request: Request) {
   let path = "";
   let method = "POST";
   let payload: Record<string, unknown> = {};
-  if (action === "lead.create") {
-    if (!clean(body.name) || !clean(body.email)) return Response.json({ error: "Name and email are required" }, { status: 400 });
+  if (action === "lead.create" || action === "lead.update") {
     path = "/leads";
-    payload = { name: clean(body.name), email: clean(body.email), phone: clean(body.phone), facebook: clean(body.facebook), instagram: clean(body.instagram) || clean(body.social), x: clean(body.x), source: clean(body.source) || "Manual", value: Number(body.value) || 0 };
-  } else if (action === "lead.update") {
-    path = "/leads";
-    method = "PUT";
-    payload = { leadId: Number(String(body.id).replace(/^social:/, "")), name: clean(body.name), email: clean(body.email), phone: clean(body.phone), facebook: clean(body.facebook), instagram: clean(body.instagram), x: clean(body.x), source: clean(body.source) || "Manual", value: Number(body.value) || 0 };
+    if (action === "lead.update") {
+      method = "PUT";
+      payload.leadId = Number(String(body.id).replace(/^social:/, ""));
+    }
+    for (const key of ["firstName", "lastName", "name", "company", "email", "phone", "facebook", "instagram", "x", "social", "source", "lastIntent", "crmnotes"]) {
+      if (key in body) payload[key] = clean(body[key]);
+    }
+    if ("value" in body) payload.value = body.value;
   } else if (action === "lead.status") {
     path = "/leads/status";
     payload = { leadId: Number(String(body.id).replace(/^social:/, "")), status: clean(body.status) };

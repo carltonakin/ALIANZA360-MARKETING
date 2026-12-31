@@ -89,13 +89,13 @@ export class LeadWorkflow{
     const page=Math.max(1,Math.min(100000,Number.parseInt(params.get("page"))||1));
     const board=mode==="Funnel",tag=str(params.get("tag"),128),stage=str(params.get("stage"),30);
     const {recordsets:[rows,[counts],review,owners,sources,tags,custom]}=await this.query(`
-      SELECT d.*,p.Company company,p.FirstName firstName,p.LastName lastName,p.Facebook facebook,p.[X] x,p.SocialUsername socialUsername
+      SELECT d.*,p.Company company,p.FirstName firstName,p.LastName lastName,p.Facebook facebook,p.[X] x,p.SocialUsername socialUsername,p.capturedIg
       INTO #chosen FROM dbo.CrmLeadDirectory d JOIN
-        (SELECT LeadId,Company,FirstName,LastName,Facebook,[X],SocialUsername FROM dbo.Leads) p ON p.LeadId=d.id
+        (SELECT l.LeadId,l.Company,l.FirstName,l.LastName,sp.Facebook,sp.[X],l.SocialUsername,sp.Instagram capturedIg FROM dbo.Leads l JOIN dbo.CrmLeadSocialProfiles sp ON sp.LeadId=l.LeadId) p ON p.LeadId=d.id
       WHERE (@mode='Leads' OR (@mode='Customers' AND customer=1) OR (@mode='Funnel' AND stage='Prospect' AND inactive=0))
       AND (@source='' OR source=@source) AND (@target=0 OR d.id=@target) AND (@stage='' OR d.stage=@stage)
       AND (@tag='' OR EXISTS(SELECT 1 FROM dbo.CrmAllTags a WHERE a.LeadId=d.id AND a.Name=@tag))
-      AND (@q='' OR CHARINDEX(@q,CONCAT(d.id,' ',d.name,' ',d.email,' ',d.phone,' ',d.instagram,' ',p.Company,' ',p.FirstName,' ',p.LastName,' ',p.Facebook,' ',p.[X],' ',p.SocialUsername,' ',d.ownerName,' ',d.source))>0);
+      AND (@q='' OR CHARINDEX(@q,CONCAT(d.id,' ',d.name,' ',d.email,' ',d.phone,' ',p.capturedIg,' ',p.Company,' ',p.FirstName,' ',p.LastName,' ',p.Facebook,' ',p.[X],' ',p.SocialUsername,' ',d.ownerName,' ',d.source))>0);
       SELECT d.*,recent.detail latest,recent.happened lastEvent,
        (SELECT DISTINCT g.GroupName name FROM dbo.CrmProspectLink x JOIN dbo.ProspectGroupMembers m ON x.ProspectId=m.ProspectId
          JOIN dbo.ProspectGroups g ON g.GroupId=m.GroupId WHERE x.LeadId=d.id FOR JSON PATH) memberships,
@@ -118,7 +118,7 @@ export class LeadWorkflow{
       SELECT Name name FROM dbo.CrmTagOptions ORDER BY Name;
       SELECT Name name FROM dbo.CrmTags ORDER BY Name;
       DROP TABLE #chosen;`,{mode,source,q,tag,stage,target,offset:board?0:(page-1)*50,limit:board?2147483647:50,user:user.username});
-    return {rows:rows.map(r=>({...r,...leadProfile(r),id:Number(r.id),memberships:JSON.parse(r.memberships||"[]").map(g=>g.name),tags:JSON.parse(r.tags||"[]").map(t=>t.name)})),
+    return {rows:rows.map(({capturedIg,...r})=>({...r,...leadProfile({...r,instagram:capturedIg||r.instagram}),id:Number(r.id),memberships:JSON.parse(r.memberships||"[]").map(g=>g.name),tags:JSON.parse(r.tags||"[]").map(t=>t.name)})),
       ...counts,tags:tags.map(t=>t.name),custom:custom.map(t=>t.name),owners:owners.map(o=>o.name),sources:sources.map(s=>s.source),review,user:user.username,admin:user.role==="ADMIN"};
   }
   async history(lead,user){
@@ -211,7 +211,7 @@ export class LeadWorkflow{
     const provider=str(event.data?.email_id,255),kind=str(event.type,60).replace(/^email\./,"");
     if(!provider||!webhookId)fail("Missing signed delivery identifier.");
     const {recordset:[row]}=await this.query(`
-       SELECT r.Email email,r.FirstName firstName,r.CampaignId campaign,c.ContentJson content,0 isHelp,NULL leadId,r.FirstAttempt started,NULL aiReply
+       SELECT r.Email email,r.FirstName firstName,r.CampaignId campaign,c.ContentJson content,0 isHelp,r.LeadId leadId,r.FirstAttempt started,NULL aiReply
        FROM dbo.MarketingEmailRecipients r JOIN dbo.MarketingEmailCampaigns c ON c.CampaignId=r.CampaignId WHERE r.ProviderId=@provider
        UNION ALL SELECT h.Email,h.FirstName,h.CampaignId,h.ContentJson,1,h.LeadId,h.Created,NULL FROM dbo.CrmHelpQueue h WHERE h.ProviderId=@provider
        UNION ALL SELECT j.Email,j.FirstName,j.CampaignId,c.ContentJson,0,j.LeadId,j.Created,j.Response
@@ -244,12 +244,14 @@ export class LeadWorkflow{
        SELECT TOP(1) * FROM dbo.CrmHelpQueue WITH(UPDLOCK,READPAST,ROWLOCK)
        WHERE State IN ('Queued','Sending') AND (NextAttempt IS NULL OR NextAttempt<=SYSUTCDATETIME()) ORDER BY Created
        ) UPDATE job SET State='Sending',Updated=SYSUTCDATETIME(),NextAttempt=DATEADD(minute,5,SYSUTCDATETIME()),Attempts=Attempts+1
-       OUTPUT inserted.Email email,inserted.FirstName firstName,inserted.Token token,inserted.OriginalId original,inserted.ContentJson content,
+       OUTPUT inserted.Email email,inserted.FirstName firstName,inserted.Token token,inserted.LeadId leadId,inserted.OriginalId original,inserted.ContentJson content,
         inserted.Attempts attempts,inserted.Created started;`);
       if(!job)return;
       const {recordset:[allowed]}=await this.query(`SELECT 1 allowed FROM dbo.MarketingContactDirectory
-       WHERE Email=@email AND Permission='Subscribed' AND NOT EXISTS(SELECT 1 FROM dbo.CrmFlowEvents
-        WHERE Email=@email AND Kind IN ('bounced','complained','suppressed','Opt-out'))`,{email:job.email});
+       WHERE Email=@email AND Permission='Subscribed'
+       AND EXISTS(SELECT 1 FROM dbo.Leads WHERE LeadId=@lead AND LOWER(LTRIM(RTRIM(Email)))=@email)
+       AND NOT EXISTS(SELECT 1 FROM dbo.CrmFlowEvents
+        WHERE Email=@email AND Kind IN ('bounced','complained','suppressed','Opt-out'))`,{email:job.email,lead:job.leadId});
       let state="Skipped",reason="Email permission unavailable",provider=null;
       if(allowed){
         if(job.attempts>3||Date.now()-new Date(job.started).getTime()>23*3600000){state="Failed";reason="Delivery retry window expired"}

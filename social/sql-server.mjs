@@ -2136,6 +2136,21 @@ export class SqlServerRepository {
     return (response.recordset || []).map(mapAcquisitionProspect);
   }
 
+  async isPrimaryAcquisitionEmail(prospectId,email) {
+    const req=this.request();
+    req.input("prospect",this.sql.BigInt,Number(prospectId));
+    req.input("email",this.sql.NVarChar(320),String(email||"").trim().toLowerCase());
+    const result=await req.query(`SELECT 1 allowed FROM dbo.AIAcquisitionProspects p
+      LEFT JOIN dbo.CrmProspectLink link ON link.ProspectId=p.AIAcquisitionProspectId
+      LEFT JOIN dbo.Leads l ON l.LeadId=COALESCE(link.LeadId,p.ConvertedLeadId)
+      WHERE p.AIAcquisitionProspectId=@prospect AND @email<>''
+       AND LOWER(LTRIM(RTRIM(p.Email)))=@email
+       AND (COALESCE(link.LeadId,p.ConvertedLeadId) IS NULL OR
+        (LOWER(LTRIM(RTRIM(l.Email)))=@email AND ISNULL(l.ConsentStatus,'') NOT IN ('DENIED','REVOKED','OPTED_OUT','UNSUBSCRIBED')))
+       AND NOT EXISTS(SELECT 1 FROM dbo.MarketingContactDirectory WHERE Email=@email AND Permission IN ('Suppressed','Unsubscribed'))`);
+    return !!result.recordset?.length;
+  }
+
   async getAcquisitionOutreachCandidates(configurationId, limit = 1000) {
     const request = this.request();
     request.input("AIAcquisitionConfigurationId", this.sql.BigInt, numericId(configurationId));

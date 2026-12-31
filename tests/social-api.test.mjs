@@ -1237,3 +1237,25 @@ test("CRM report endpoints validate filters and pass normalized pagination to th
   assert.equal(invalidBand.status, 400);
   assert.match((await invalidBand.json()).error, /COLD, WARM, HOT, or VERY_HOT/i);
 });
+
+test("split names, company and individual social profiles round-trip through the lead API", async()=>{
+  const {app}=await createApp();
+  async function send(method,body){
+    return app.handle(serviceRequest("/leads",{method,headers:{"content-type":"application/json"},body:JSON.stringify(body)}));
+  }
+  const created=await send("POST",{firstName:"Ana",lastName:"de la Cruz",company:"Cruz Co",source:"Instagram",
+    instagram:"@anac",facebook:"fb-profile",x:"@cruzx",email:"ANA@example.com"});
+  assert.equal(created.status,201);
+  const {lead}=await created.json();
+  assert.equal(lead.firstName,"Ana");assert.equal(lead.lastName,"de la Cruz");assert.equal(lead.name,"Ana de la Cruz");
+  assert.equal(lead.displayCompany,"Cruz Co");assert.equal(lead.email,"ana@example.com");
+  const updated=await send("PUT",{leadId:1,firstName:"Anne",company:"",x:"@newx"});
+  assert.equal(updated.status,200);
+  const result=(await (await app.handle(serviceRequest("/leads"))).json()).leads[0];
+  assert.equal(result.name,"Anne de la Cruz");assert.equal(result.email,"ana@example.com");
+  assert.equal(result.displayCompany,"@anac");assert.equal(result.company,"");
+  assert.equal(result.instagram,"@anac");assert.equal(result.facebook,"fb-profile");assert.equal(result.x,"@newx");
+  const handle=await send("POST",{instagram:"@shop2",source:"Instagram"});
+  assert.equal(handle.status,201);assert.equal((await handle.json()).lead.name,"@shop2");
+  assert.equal((await send("POST",{email:"bad address"})).status,400);
+});

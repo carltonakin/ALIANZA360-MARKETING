@@ -127,7 +127,7 @@ export class EmailMarketingService {
     const unique=new Map();
     for(const r of matches)if(r.permission==="Subscribed"&&r.id&&emailValid(r.email)&&!unique.has(r.email)){
       const name=String(r.firstName||"").trim().split(/\s+/)[0];
-      unique.set(r.email,{email:r.email,firstName:!name||name.includes("@")?"there":name});
+      unique.set(r.email,{leadId:r.id,email:r.email,firstName:!name||name.includes("@")?"there":name});
     }
     return [...unique.values()];
   }
@@ -206,7 +206,7 @@ export class EmailMarketingService {
     if(action==="audience"){
       const all=await this.matching(body);
       const rows=await this.audience(body,all);
-      return {matched:all.length,contacts:all.slice(0,8),count:rows.length,version:version(rows),sample:rows.slice(0,5)};
+      return {matched:all.length,contacts:all.slice(0,8),count:rows.length,version:version(rows),sample:rows.slice(0,5).map(({email,firstName})=>({email,firstName}))};
     }
     if(action==="contacts"){
       const contacts=await this.matching(body,true);
@@ -277,8 +277,8 @@ export class EmailMarketingService {
         END
         ELSE UPDATE dbo.MarketingEmailCampaigns SET ContentJson=@content,State=@state,SendAt=@sendAt,UpdatedAt=SYSUTCDATETIME() WHERE CampaignId=@id;
         IF @state<>'Draft'
-          INSERT dbo.MarketingEmailRecipients(CampaignId,Email,FirstName)
-            SELECT @id,email,firstName FROM OPENJSON(@recipients) WITH(email nvarchar(320),firstName nvarchar(255));
+          INSERT dbo.MarketingEmailRecipients(CampaignId,Email,FirstName,LeadId)
+            SELECT @id,email,firstName,leadId FROM OPENJSON(@recipients) WITH(email nvarchar(320),firstName nvarchar(255),leadId bigint);
         SELECT @id id;
       END
       COMMIT;`,{client:body.clientId,content,state,sendAt,recipients:JSON.stringify(recipients)});
@@ -351,7 +351,7 @@ export class EmailMarketingService {
           ORDER BY RecipientId
         )
         UPDATE job SET State='Claimed',Attempts=Attempts+1,NextAttempt=DATEADD(minute,5,SYSUTCDATETIME()),FirstAttempt=COALESCE(FirstAttempt,SYSUTCDATETIME())
-        OUTPUT inserted.RecipientId id,inserted.CampaignId campaign,inserted.Token token,inserted.Email email,
+        OUTPUT inserted.RecipientId id,inserted.LeadId leadId,inserted.CampaignId campaign,inserted.Token token,inserted.Email email,
           inserted.FirstName firstName,inserted.Attempts attempts,inserted.FirstAttempt started;`);
       const recipient=recordset?.[0];
       if(!recipient)return;
@@ -359,8 +359,9 @@ export class EmailMarketingService {
       const {recordset:[campaign]}=await this.query(`
         SELECT c.ContentJson content FROM dbo.MarketingEmailCampaigns c
         WHERE c.CampaignId=@campaign AND c.State='Sending' AND EXISTS (
-          SELECT 1 FROM dbo.MarketingContactDirectory WHERE Email=@email AND Permission='Subscribed')`,
-        {campaign:recipient.campaign,email:recipient.email});
+          SELECT 1 FROM dbo.MarketingContactDirectory m JOIN dbo.Leads l ON LOWER(LTRIM(RTRIM(l.Email)))=m.Email
+          WHERE m.Email=@email AND m.Permission='Subscribed' AND (@leadId IS NULL OR l.LeadId=@leadId))`,
+        {campaign:recipient.campaign,email:recipient.email,leadId:recipient.leadId??null});
       if(campaign){
         if(Date.now()-new Date(recipient.started).getTime()>23*3600000 || recipient.attempts>3){
           state="Failed";failure="Retry window expired";

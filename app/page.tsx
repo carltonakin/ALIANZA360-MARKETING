@@ -29,6 +29,9 @@ import Reports from "./reports";
 // Type definitions
 type Lead = {
   id: number | string;
+  firstName?: string;
+  lastName?: string;
+  displayCompany?: string;
   name: string;
   email: string;
   phone: string;
@@ -65,7 +68,7 @@ type Lead = {
   lastResponseText?: string;
 };
 
-type LeadInput = Omit<Lead, "id" | "status" | "createdAt" | "intent" | "crmNotes"> & {
+type LeadInput = Omit<Lead, "name" | "social" | "id" | "status" | "createdAt" | "intent" | "crmNotes"> & {
   lastIntent: string;
   crmnotes: string;
 };
@@ -568,14 +571,8 @@ export default function Home({ initialView: requested = "Overview" }: { initialV
         sources?: { leads?: boolean; content?: boolean; landingPageAnalytics?: boolean };
         syncErrors?: string[];
       };
-      const normalizeLead = (lead: Lead): Lead => ({
-        ...lead,
-        facebook: lead.facebook || (lead.source?.toLowerCase().includes("facebook") ? lead.social || "" : ""),
-        instagram: lead.instagram || (lead.source?.toLowerCase().includes("instagram") ? lead.social || "" : ""),
-        x: lead.x || (/^(x|x \/ twitter|twitter)$/i.test(lead.source || "") ? lead.social || "" : ""),
-      });
       if (d.sources?.leads !== false && Array.isArray(d.leads)) {
-        setLeads(d.leads.map(normalizeLead).sort((a, b) =>
+        setLeads(d.leads.sort((a, b) =>
           Date.parse(b.createdAt || "") - Date.parse(a.createdAt || "") ||
           Number(String(b.id).replace(/^social:/, "")) - Number(String(a.id).replace(/^social:/, ""))));
       }
@@ -1656,9 +1653,14 @@ function Lead360View({
         <article>
           <h3>Contact and qualification</h3>
           <dl>
-            <div><dt>Email</dt><dd>{data.lead.email || "—"}</dd></div>
+            <div><dt>First name</dt><dd>{data.lead.firstName || "—"}</dd></div>
+            <div><dt>Last name</dt><dd>{data.lead.lastName || "—"}</dd></div>
+            <div><dt>Primary email</dt><dd>{data.lead.email || "—"}</dd></div>
             <div><dt>Phone</dt><dd>{data.lead.phone || "—"}</dd></div>
-            <div><dt>Company</dt><dd>{data.lead.company || "—"}</dd></div>
+            <div><dt>Company</dt><dd>{data.lead.displayCompany || data.lead.company || "—"}</dd></div>
+            <div><dt>Instagram</dt><dd>{data.lead.instagram || "—"}</dd></div>
+            <div><dt>Facebook</dt><dd>{data.lead.facebook || "—"}</dd></div>
+            <div><dt>X</dt><dd>{data.lead.x || "—"}</dd></div>
             <div><dt>Interest</dt><dd>{data.lead.productServiceInterest || "—"}</dd></div>
             <div><dt>Owner</dt><dd>{data.lead.assignedSalesperson || "Unassigned"}</dd></div>
             <div><dt>Source</dt><dd>{data.lead.source || "Manual"}</dd></div>
@@ -2879,7 +2881,9 @@ function LeadForm({
   busy: boolean;
 }) {
   const [values, setValues] = useState({
-    name: lead?.name || "",
+    firstName: lead?.firstName || "",
+    lastName: lead?.lastName || "",
+    company: lead?.company || "",
     email: lead?.email || "",
     phone: lead?.phone || "",
     facebook: lead?.facebook || "",
@@ -2895,31 +2899,36 @@ function LeadForm({
   };
   const submitLead = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const social = values.instagram || values.facebook || values.x;
-    void save({ ...values, social, value: Number(values.value) || 0 });
+    void save({ ...values, value: Number(values.value) || 0 });
   };
 
+  const fallback = values.instagram.trim() || [values.firstName.trim(), values.lastName.trim()].filter(Boolean).join(" ") ||
+    values.facebook.trim() || values.x.trim() || values.email.trim() || values.phone.trim();
+  const identified = Boolean(fallback || values.company.trim());
   return (
     <form onSubmit={submitLead}>
       <h2>{lead ? "Edit lead" : "Add a lead"}</h2>
-      <p>Facebook, Instagram and X values are saved to the SQL Server lead record.</p>
+      <p>Campaigns and follow-ups use the primary email. {lead ? "Manage additional contacts on the lead record." : "Save the lead first to add other contacts."}</p>
       <div className="form-grid">
-        <Field label="Full name" name="name" placeholder="Alicia Morgan" required value={values.name} onValueChange={update("name")} />
+        <Field label="First name" name="firstName" placeholder="Alicia" maxLength={120} value={values.firstName} onValueChange={update("firstName")} />
+        <Field label="Last name" name="lastName" placeholder="Morgan" maxLength={120} value={values.lastName} onValueChange={update("lastName")} />
+        <Field label="Company" name="company" placeholder={fallback || "Company name"} maxLength={255} value={values.company} onValueChange={update("company")}
+          helper="If blank, we show the Instagram handle or the best available name." />
         <Field
-          label="Email"
+          label="Primary email"
           name="email"
           type="email"
+          maxLength={254}
           placeholder="alicia@company.com"
-          required
           value={values.email}
           onValueChange={update("email")}
         />
-        <Field label="Phone" name="phone" placeholder="(305) 555-0123" value={values.phone} onValueChange={update("phone")} />
-        <Field label="Facebook" name="facebook" placeholder="Profile URL or username" value={values.facebook} onValueChange={update("facebook")} />
-        <Field label="Instagram" name="instagram" placeholder="@username or profile URL" value={values.instagram} onValueChange={update("instagram")} />
-        <Field label="X" name="x" placeholder="@username or profile URL" value={values.x} onValueChange={update("x")} />
-        <Field label="Source" name="source" placeholder="Instagram" value={values.source} onValueChange={update("source")} />
-        <Field label="Last Intent" name="lastIntent" placeholder="PURCHASE_INTENT" value={values.lastIntent} onValueChange={update("lastIntent")} />
+        <Field label="Phone" name="phone" placeholder="(305) 555-0123" maxLength={80} value={values.phone} onValueChange={update("phone")} />
+        <Field label="Facebook" name="facebook" placeholder="Profile URL or username" maxLength={500} value={values.facebook} onValueChange={update("facebook")} />
+        <Field label="Instagram" name="instagram" placeholder="@username or profile URL" maxLength={500} value={values.instagram} onValueChange={update("instagram")} />
+        <Field label="X" name="x" placeholder="@username or profile URL" maxLength={500} value={values.x} onValueChange={update("x")} />
+        <Field label="Source" name="source" placeholder="Instagram" maxLength={100} value={values.source} onValueChange={update("source")} />
+        <Field label="Last Intent" name="lastIntent" placeholder="PURCHASE_INTENT" maxLength={64} value={values.lastIntent} onValueChange={update("lastIntent")} />
         <Field
           label="Estimated value"
           name="value"
@@ -2939,7 +2948,8 @@ function LeadForm({
           />
         </label>
       </div>
-      <button className="primary submit" disabled={busy}>
+      {!identified && <small className="field-help">Enter a name, company, email, phone or social profile.</small>}
+      <button className="primary submit" disabled={busy || !identified}>
         {busy ? "Saving..." : lead ? "Update lead" : "Save lead"}
       </button>
     </form>

@@ -58,7 +58,7 @@ For a local installation, edit the private `.env` beside `server.js`. For hosted
 
 ## Installation on another database
 
-Back up the target database and apply all migrations through 033 first. Before starting the updated application, apply `sql/034_lead_workflow.sql` then `sql/035_workflow_scoring.sql` and `sql/036_lead_marketing.sql` in order. The first script creates the workflow tables and the event watermark. The second updates scoring, reporting and intake procedures. The third adds tags, lead import, shared scoring views, audience filters and the assistant queue.
+Back up the target database and apply all migrations through 033 first. Before starting the updated application, apply `sql/034_lead_workflow.sql` then `sql/035_workflow_scoring.sql`, `sql/036_lead_marketing.sql` and `sql/037_lead_profiles.sql` in order. The first script creates the workflow tables and the event watermark. The second updates scoring, reporting and intake procedures. The third adds tags, lead import, shared scoring views, audience filters and the assistant queue. The fourth adds lead profiles, separate contacts and primary address checks for queued campaigns.
 
 Run `EXEC dbo.CrmLinkProspects @apply=0` for an estimated match count. To see exactly how incoming rows match one another, run `EXEC dbo.CrmLinkProspects @apply=1` inside a transaction and roll it back. When ready, run the latter command in a committed transaction. Starting the updated listener also links outstanding prospects automatically. Check **Leads → Review** for conflicts. The link preserves existing group memberships and is separate from the acquisition handoff.
 
@@ -67,3 +67,13 @@ Run `npm run test:unit`, `npm run lint`, `npm run build` and `node scripts/valid
 ## Verify before enabling outreach
 
 Use an internal, subscribed test address and a dedicated test campaign to verify provider delivery. The wizard’s test message is excluded from automatic follow-ups. Check a first open and a repeat open, a click in each message, an opt-out, a booking and a cancellation. Confirm that one person has one conversion, any later destination tags, and no more than one help email per original message. A restricted test campaign still sends real email, so check its audience before launch.
+
+## Lead profiles and contacts
+
+Under **Leads**, open a row and choose **Edit primary lead** to change the first name, last name, company, email, phone or social profiles. If Company is empty, the CRM suggests the Instagram username first and otherwise uses the best available name or identifier. The suggestion is for display only. Older full names appear split at the first space. Check the split when editing multipart names.
+
+Choose **Add contact** under **Additional contacts** to record another person's name, position, phone, mobile or alternate number, address and email. Each saved contact can be edited or archived. Changes appear in the lead's history.
+
+Additional contacts are for reference only. A lead with no primary address cannot receive a campaign through a contact. Queued messages for an outdated address are skipped or blocked. Check the current address and its recorded permission before scheduling new outreach.
+
+For direct lead imports, map First name, Last name and Company separately, or map an existing full name to Contact name. Include email, phone or Instagram for matching. Matches fill missing profile fields without replacing known values. Conflicting identities are skipped for review.
