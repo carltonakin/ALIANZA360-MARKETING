@@ -58,7 +58,7 @@ For a local installation, edit the private `.env` beside `server.js`. For hosted
 
 ## Installation on another database
 
-Back up the target database and apply all migrations through 033 first. Before starting the updated application, apply `sql/034_lead_workflow.sql` then `sql/035_workflow_scoring.sql`, `sql/036_lead_marketing.sql` and `sql/037_lead_profiles.sql` in order. The first script creates the workflow tables and the event watermark. The second updates scoring, reporting and intake procedures. The third adds tags, lead import, shared scoring views, audience filters and the assistant queue. The fourth adds lead profiles, separate contacts and primary address checks for queued campaigns.
+Back up the target database and apply all migrations through 033 first. Before starting the updated application, apply `sql/034_lead_workflow.sql` then `sql/035_workflow_scoring.sql`, `sql/036_lead_marketing.sql`, `sql/037_lead_profiles.sql` and `sql/038_duplicate_protection.sql` in order. The first script creates the workflow tables and the event watermark. The second updates scoring, reporting and intake procedures. The third adds tags, lead import, shared scoring views, audience filters and the assistant queue. The fourth adds lead profiles, separate contacts and primary address checks for queued campaigns. The fifth indexes existing identities and enforces duplicate checks for new writes.
 
 Run `EXEC dbo.CrmLinkProspects @apply=0` for an estimated match count. To see exactly how incoming rows match one another, run `EXEC dbo.CrmLinkProspects @apply=1` inside a transaction and roll it back. When ready, run the latter command in a committed transaction. Starting the updated listener also links outstanding prospects automatically. Check **Leads → Review** for conflicts. The link preserves existing group memberships and is separate from the acquisition handoff.
 
@@ -76,4 +76,12 @@ Choose **Add contact** under **Additional contacts** to record another person's 
 
 Additional contacts are for reference only. A lead with no primary address cannot receive a campaign through a contact. Queued messages for an outdated address are skipped or blocked. Check the current address and its recorded permission before scheduling new outreach.
 
-For direct lead imports, map First name, Last name and Company separately, or map an existing full name to Contact name. Include email, phone or Instagram for matching. Matches fill missing profile fields without replacing known values. Conflicting identities are skipped for review.
+For direct lead imports, map First name, Last name and Company separately, or map an existing full name to Contact name. Include an email address, phone number or social handle for matching. Review rejected rows before confirming the import.
+
+## Duplicate protection
+
+Lead and contact forms check email addresses against all primary leads and active additional contacts. Instagram, Facebook and X handles are checked within each platform, including linked social accounts. Uppercase letters, a leading @ and common profile URL formats match the same account.
+
+If a warning appears, open the linked record and check its details. Correct the conflicting field before saving. Existing duplicates are flagged on the Leads screen. The update does not merge or delete any existing records.
+
+Excel and CSV imports reject duplicate rows and do not add their groups or tags. A repeated email opt-out in the same file still takes precedence. New public registration submissions using an existing email or handle are rejected. A retry with the original event ID remains safe to replay. A social message matching a single existing lead stays on that lead. Conflicting matches cannot create a second lead.

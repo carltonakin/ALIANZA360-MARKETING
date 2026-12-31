@@ -49,7 +49,7 @@ Do not upload a local `node_modules` directory.
 
 Apply `sql/032_email_marketing.sql` before `sql/033_prospect_groups.sql` on the target CRM database after the prior migrations. Both are included in `npm run db:setup:mssql`. The second migration connects the marketing audience to the prospect groups.
 
-Apply `sql/034_lead_workflow.sql`, `sql/035_workflow_scoring.sql`, `sql/036_lead_marketing.sql` and `sql/037_lead_profiles.sql` in order before starting the updated listener. Follow the [lead workflow setup guide](lead-workflow.md) to preview matches, configure reply and booking webhooks and test the three-link follow-up.
+Apply `sql/034_lead_workflow.sql`, `sql/035_workflow_scoring.sql`, `sql/036_lead_marketing.sql`, `sql/037_lead_profiles.sql` and `sql/038_duplicate_protection.sql` in order before starting the updated listener. Follow the [lead workflow setup guide](lead-workflow.md) to preview matches, configure reply and booking webhooks and test the three-link follow-up.
 
 Templates, audience review, Excel/CSV imports and draft campaigns work without a delivery provider. To enable delivery, set these variables on the server that runs the Social Listener. Use a verified sender and the public HTTPS origin where recipients can open landing pages and unsubscribe.
 

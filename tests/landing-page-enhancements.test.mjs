@@ -291,7 +291,7 @@ test("content API persists picture media, mixed ordering, and explicit CTA visib
   assert.equal(partial.preVideoCtaEnabled, true);
 });
 
-test("registration handles enrich one Lead and normalized social identities without duplicates", async () => {
+test("new registrations reject existing emails or social handles while exact retries stay idempotent", async () => {
   const { app, repository } = await appWithMemory();
   const scoredPage = await repository.saveLandingPage({
     campaignId: "campaign:1", title: "Scored page", slug: "scored-page",
@@ -306,6 +306,7 @@ test("registration handles enrich one Lead and normalized social identities with
   assert.equal(first.status, 201);
   const firstBody = await first.json();
   const firstLeadId = firstBody.leadId;
+  const originalLead = structuredClone([...repository.leads.values()][0]);
   assert.equal(firstBody.score, 44);
   assert.equal(firstBody.scoreBand, "WARM");
   assert.equal(firstBody.interactionInserted, true);
@@ -325,22 +326,26 @@ test("registration handles enrich one Lead and normalized social identities with
     email: "avery+second@example.com", instagram: "avery.grows",
     campaignId: "campaign:1", landingPageId: "page:1", sourceDetail: "landing_page:page:1",
   }));
-  assert.equal(second.status, 201);
-  assert.equal((await second.json()).leadId, firstLeadId);
+  assert.equal(second.status, 409);
+  assert.match((await second.json()).error,/already registered/);
+  const repeatedEmail = await app.handle(request("/routine-leads", {
+    routine: "landing_page_registration", externalEventId: "registration-3", name: "New name",
+    email: "AVERY@example.com", x: "other_handle", landingPageId: "page:1",
+  }));
+  assert.equal(repeatedEmail.status,409);
+  assert.match((await repeatedEmail.json()).error,/already registered/);
   assert.equal(repository.leads.size, 1);
   assert.equal(repository.socialAccounts.size, 3);
-  assert.equal(repository.interactions.size, 2);
-  assert.equal(repository.routineEvents.size, 2);
-  assert.equal(repository.pages.get("page:1").registrations, 2);
+  assert.equal(repository.interactions.size, 1);
+  assert.equal(repository.routineEvents.size, 1);
+  assert.equal(repository.pages.get("page:1").registrations, 1);
   assert.ok([...repository.routineEvents.keys()].every((key) => key.startsWith("landing_page_registration:")));
   assert.ok([...repository.events.values()].every((event) =>
     event.campaignId === "campaign:1" && event.rawPayload.landingPageId === "page:1"));
   const savedLead = [...repository.leads.values()][0];
-  assert.equal(savedLead.intentScore, 16);
-  assert.equal(savedLead.engagementScore, 6);
-  assert.equal(savedLead.fitScore, 3);
-  assert.equal(savedLead.recencyScore, 15);
-  assert.equal(savedLead.sourceScore, 15);
+  assert.deepEqual(savedLead, originalLead);
+  assert.equal(savedLead.email,"avery@example.com");
+  assert.equal(savedLead.leadScore,44);
   assert.equal(savedLead.lastInteractionType, "LEAD_FORM_SUBMISSION");
   assert.ok(savedLead.lastScoredAt);
   assert.ok([...repository.socialAccounts.values()].every((account) => account.leadId === `social:${firstLeadId}`));
