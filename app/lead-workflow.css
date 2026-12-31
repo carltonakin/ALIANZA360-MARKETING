@@ -48,3 +48,8 @@
 .lead-duplicate ul{margin:4px 0 0;padding-left:20px}
 .lead-duplicate a{color:#773000;font-weight:700;text-decoration:underline}
 .lf small.lf-conflict{font-weight:650;color:#994507}
+
+.lf-compose{display:grid;gap:10px;margin-top:10px;justify-items:start}
+.lf-compose label,.lf-compose textarea{width:100%;min-width:0}
+.lf-compose textarea{resize:vertical;min-height:120px}
+.lf-compose .em-actions{flex-wrap:wrap}

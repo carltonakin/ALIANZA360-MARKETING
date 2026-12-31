@@ -71,13 +71,13 @@ export class LeadWorkflow{
       ) a WHERE NOT EXISTS(SELECT 1 FROM dbo.CrmFlowEvents e WHERE e.EventKey=a.eventKey) ORDER BY happened`);
     for(const row of batch)await this.reply(row);
   }
-  async reply({eventKey,id,email,detail,context,channel,happened,campaign,review=false}){
+  async reply({eventKey,id,email,detail,context,channel,happened,campaign,review=false,mailHeaders}){
     const decision=interpretReply(detail,context);
     if(review)delete decision.optOut;
     if(review||channel.toLowerCase()!=="email")delete decision.read;
     return this.record({eventKey,id,email,campaign,detail:newReply(detail),channel,happened:iso(happened),
       kind:decision.optOut?"Opt-out":decision.read?"Read confirmed":"Reply",...decision,
-      review:review||decision.review||false,evidence:{context:str(context,2000),read:decision.read}});
+      review:review||decision.review||false,evidence:{context:str(context,2000),read:decision.read,...mailHeaders}});
   }
   async notices(user){
     const {recordset:[row]}=await this.query("SELECT COUNT(*) notices FROM dbo.CrmLeadState WHERE OwnerName=@user AND SeenAt IS NULL AND (Reason IS NOT NULL OR BookingId IS NOT NULL)",{user:user.username});
@@ -128,22 +128,29 @@ export class LeadWorkflow{
   async history(lead,user){
     const {recordsets:[events,[stats],queue]}=await this.query(`
       UPDATE dbo.CrmLeadState SET SeenAt=SYSUTCDATETIME() WHERE LeadId=@id AND OwnerName=@user;
-      SELECT h.*,c.ContentJson campaignContent FROM (
+      SELECT h.*,c.ContentJson campaignContent,e.Email senderEmail,JSON_VALUE(e.Evidence,'$.subject') subject,
+       JSON_VALUE(e.Evidence,'$.senderCheckRequired') senderCheckRequired,
+       j.State replyState,j.Mode replyMode,j.Explanation replyNote,j.Reviewer reviewer,
+       CASE WHEN j.State='Review' THEN j.Response END draft FROM (
         SELECT e.Kind kind,e.Channel channel,e.Detail detail,e.Happened happened,e.BeforeState beforeState,e.AfterState afterState,e.Actor actor,
-         e.CampaignId campaign,e.IsHelp isHelp,e.Tag tag,e.ReviewStatus review FROM dbo.CrmFlowEvents e WHERE e.LeadId=@id
-        UNION ALL SELECT s.InteractionType,p.Code,s.MessageText,s.OccurredAt,NULL,NULL,s.Direction,NULL,0,NULL,NULL
+         e.CampaignId campaign,e.IsHelp isHelp,e.Tag tag,e.ReviewStatus review,
+         CASE WHEN e.Channel='Email' AND e.EventKey LIKE 'inbound:%' AND e.Kind IN ('Reply','Read confirmed') THEN e.EventId END eventId
+         FROM dbo.CrmFlowEvents e WHERE e.LeadId=@id
+        UNION ALL SELECT s.InteractionType,p.Code,s.MessageText,s.OccurredAt,NULL,NULL,s.Direction,NULL,0,NULL,NULL,NULL
          FROM dbo.SocialInteractions s JOIN dbo.SocialPlatforms p ON p.SocialPlatformId=s.SocialPlatformId WHERE s.LeadId=@id
          AND NOT EXISTS(SELECT 1 FROM dbo.CrmFlowEvents WHERE EventKey=CONCAT('social:',s.SocialInteractionId))
-        UNION ALL SELECT a.Channel,'Acquisition',a.Message,a.OccurredAt,NULL,NULL,a.Direction,NULL,0,NULL,NULL
+        UNION ALL SELECT a.Channel,'Acquisition',a.Message,a.OccurredAt,NULL,NULL,a.Direction,NULL,0,NULL,NULL,NULL
          FROM dbo.AIAcquisitionConversations a JOIN dbo.CrmProspectLink x ON x.ProspectId=a.AIAcquisitionProspectId WHERE x.LeadId=@id
          AND NOT EXISTS(SELECT 1 FROM dbo.CrmFlowEvents WHERE EventKey=CONCAT('conversation:',a.AIAcquisitionConversationId))
-        UNION ALL SELECT r.Routine,'CRM',r.SourceDetail,r.OccurredAt,NULL,NULL,NULL,NULL,0,NULL,NULL FROM dbo.LeadRoutineEvents r WHERE r.LeadId=@id
-      ) h LEFT JOIN dbo.MarketingEmailCampaigns c ON c.CampaignId=h.campaign ORDER BY h.happened DESC;
+        UNION ALL SELECT r.Routine,'CRM',r.SourceDetail,r.OccurredAt,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL FROM dbo.LeadRoutineEvents r WHERE r.LeadId=@id
+      ) h LEFT JOIN dbo.MarketingEmailCampaigns c ON c.CampaignId=h.campaign
+       LEFT JOIN dbo.CrmFlowEvents e ON e.EventId=h.eventId
+       LEFT JOIN dbo.CrmEmailReplies j ON j.InboundKey=e.EventKey ORDER BY h.happened DESC;
       SELECT COUNT(CASE WHEN Kind='opened' THEN 1 END) opens,MIN(CASE WHEN Kind='opened' THEN Happened END) firstOpen,
         MAX(CASE WHEN Kind='opened' THEN Happened END) lastOpen,COUNT(CASE WHEN Kind='clicked' THEN 1 END) clicks,
         MAX(CASE WHEN Kind='Read confirmed' AND Channel='Email' THEN Happened END) readAt FROM dbo.CrmFlowEvents WHERE LeadId=@id;
       SELECT State state,Reason reason,Updated updated,JSON_VALUE(ContentJson,'$.name') campaign FROM dbo.CrmHelpQueue WHERE LeadId=@id ORDER BY Updated DESC;`,{id:id(lead),user:user.username});
-    return {events:events.map(({campaignContent,...event})=>({...event,campaign:campaignContent?JSON.parse(campaignContent).name:""})),stats,queue};
+    return {canReply:!this.mail.status?.missing?.length,events:events.map(({campaignContent,...event})=>({...event,campaign:campaignContent?JSON.parse(campaignContent).name:""})),stats,queue};
   }
   async edit(body,user){
     const action=body.action;
@@ -158,7 +165,9 @@ export class LeadWorkflow{
       return {conflicts:recordset};
     }
     if(["contacts","saveContact","archiveContact"].includes(action))return leadContacts(this.mail,body,user);
-    if(action==="assistantInbox")return this.assistant.inbox();
+    if(action==="assistantInbox")return this.assistant.inbox(user);
+    if(action==="checkReceiving")return this.assistant.checkReceiving(user);
+    if(["manualReply","holdReply"].includes(action))return this.assistant.manual(body,user);
     if(["approveReply","dismissReply"].includes(action))return this.assistant.review(body,user);
     if(["createTag","removeTag"].includes(action))return tagAction(this.mail,body);
     if(["reviewLeads","importLeads"].includes(action))return importLeads(this.mail,body);
@@ -207,14 +216,14 @@ export class LeadWorkflow{
     if(!detail)return {ignored:true};
     const failedAuth=/\b(?:dmarc|spf|dkim)=fail\b/i.test(headers["authentication-results"]||"");
     const parent=str(headers["in-reply-to"],500);
-    const subject=str(msg.subject,240);
+    const subject=str(msg.subject||event.data.subject,240).replace(/[\r\n]/g," ");
+    const parentId=str(msg.message_id||headers["message-id"]||event.data.message_id,500);
     const thread=await this.assistant.thread(email,parent,subject);
     const key="inbound:"+provider;
     const recorded=await this.reply({eventKey:key,email,channel:"Email",detail,context:thread?.matched?thread.question:"",
-      campaign:thread?.campaign,review:failedAuth,happened:event.created_at});
+      campaign:thread?.campaign,review:failedAuth,happened:event.created_at,mailHeaders:{subject,receivedMessageId:parentId,inReplyTo:parent,senderCheckRequired:failedAuth}});
     if(thread&&!failedAuth){
       const verified=/\bdmarc=pass\b/i.test(headers["authentication-results"]||"");
-      const parentId=str(msg.message_id||headers["message-id"],500);
       await this.assistant.enqueue({key,thread,email,detail,parent:parentId,subject,
         verified:verified&&!!parent&&!headers["list-id"]&&!/bulk|list|junk/i.test(headers.precedence||"")});
     }
@@ -225,12 +234,12 @@ export class LeadWorkflow{
     const provider=str(event.data?.email_id,255),kind=str(event.type,60).replace(/^email\./,"");
     if(!provider||!webhookId)fail("Missing signed delivery identifier.");
     const {recordset:[row]}=await this.query(`
-       SELECT r.Email email,r.FirstName firstName,r.CampaignId campaign,c.ContentJson content,0 isHelp,r.LeadId leadId,r.FirstAttempt started,NULL aiReply
+       SELECT r.Email email,r.FirstName firstName,r.CampaignId campaign,c.ContentJson content,0 isHelp,r.LeadId leadId,r.FirstAttempt started,NULL aiReply,NULL replyMode,NULL replySubject
        FROM dbo.MarketingEmailRecipients r JOIN dbo.MarketingEmailCampaigns c ON c.CampaignId=r.CampaignId WHERE r.ProviderId=@provider
-       UNION ALL SELECT h.Email,h.FirstName,h.CampaignId,h.ContentJson,1,h.LeadId,h.Created,NULL FROM dbo.CrmHelpQueue h WHERE h.ProviderId=@provider
-       UNION ALL SELECT j.Email,j.FirstName,j.CampaignId,c.ContentJson,0,j.LeadId,j.Created,j.Response
-       FROM dbo.CrmEmailReplies j JOIN dbo.MarketingEmailCampaigns c ON j.CampaignId=c.CampaignId WHERE j.ProviderId=@provider
-       UNION ALL SELECT a.ContactValue,p.ContactName,NULL,JSON_QUERY(a.EmailPayloadJson,'$.workflow'),0,x.LeadId,a.CreatedAt,NULL
+       UNION ALL SELECT h.Email,h.FirstName,h.CampaignId,h.ContentJson,1,h.LeadId,h.Created,NULL,NULL,NULL FROM dbo.CrmHelpQueue h WHERE h.ProviderId=@provider
+       UNION ALL SELECT j.Email,j.FirstName,j.CampaignId,c.ContentJson,0,j.LeadId,j.Created,j.Response,j.Mode,j.Subject
+       FROM dbo.CrmEmailReplies j LEFT JOIN dbo.MarketingEmailCampaigns c ON j.CampaignId=c.CampaignId WHERE j.ProviderId=@provider
+       UNION ALL SELECT a.ContactValue,p.ContactName,NULL,JSON_QUERY(a.EmailPayloadJson,'$.workflow'),0,x.LeadId,a.CreatedAt,NULL,NULL,NULL
        FROM dbo.AIAcquisitionContactAttempts a JOIN dbo.AIAcquisitionProspects p ON a.AIAcquisitionProspectId=p.AIAcquisitionProspectId
        LEFT JOIN dbo.CrmProspectLink x ON x.ProspectId=p.AIAcquisitionProspectId
        WHERE a.Channel='EMAIL' AND a.ExternalMessageId=@provider AND @acquisition=1`,{provider,acquisition});
@@ -246,9 +255,9 @@ export class LeadWorkflow{
     }
     return this.record({eventKey:"resend:"+webhookId,provider,kind,email:row.email.toLowerCase(),firstName:row.firstName,
       id:row.leadId,channel:"Email",campaign:row.campaign,isHelp:!!row.isHelp,
-      happened:iso(event.data.click?.timestamp||event.created_at),detail:[row.aiReply?"Assistant reply":"",scan?"Possible automated activity, held for review":"",tag,destination||item.subject||kind].filter(Boolean).join(" · "),
+      happened:iso(event.data.click?.timestamp||event.created_at),detail:[row.replyMode==="manual"?"Manual reply":row.aiReply?"Assistant reply":"",scan?"Possible automated activity, held for review":"",tag,destination||row.replySubject||item.subject||kind].filter(Boolean).join(" · "),
       reason:tag,tag,help,review:scan&&(kind==="clicked"||kind==="opened"),
-      evidence:{messageId:str(event.data.message_id,500),question:str(row.aiReply||item.body,2500),link:destination,scan}});
+      evidence:{manual:row.replyMode==="manual",messageId:str(event.data.message_id,500),question:str(row.aiReply||item.body,2500),link:destination,scan}});
   }
   async sendHelp(){
     if(this.mail.status.missing.length||this.sending)return;

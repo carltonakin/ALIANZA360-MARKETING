@@ -298,13 +298,14 @@ export class EmailMarketingService {
   }
   async send(item,recipient,key,thread=null){
     const unsubscribe=recipient.token?this.base+"/api/email-marketing/unsubscribe?token="+recipient.token:"";
-    const message=emailBody(item,recipient.firstName,unsubscribe);
+    const message=thread?.manual?{subject:item.subject,text:item.body}:emailBody(item,recipient.firstName,unsubscribe);
     if(!unsubscribe)message.subject="[Test] "+message.subject;
-    const payload={...message,from:item.sender+" <"+this.sender+">",replyTo:item.reply,to:recipient.email,
+    const payload={...message,from:item.sender?item.sender+" <"+this.sender+">":this.sender,replyTo:item.reply,to:recipient.email,
       tags:[{name:"crm_source",value:unsubscribe?"email_marketing":"email_test"}],
       ...(unsubscribe?{headers:{"List-Unsubscribe":"<"+unsubscribe+">","List-Unsubscribe-Post":"List-Unsubscribe=One-Click"}}:{})};
     if(thread){
-      payload.headers={...payload.headers,"Auto-Submitted":"auto-replied"};
+      payload.headers={...payload.headers};
+      if(!thread.manual)payload.headers["Auto-Submitted"]="auto-replied";
       if(/^<[^<>\s]+@[^<>\s]+>$/.test(thread.parent||"")){
         payload.headers["In-Reply-To"]=thread.parent;
         payload.headers.References=thread.parent;

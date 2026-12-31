@@ -10,7 +10,7 @@ type Row={id:number;name:string;firstName:string;lastName:string;company:string;
   appointment:string;zone:string;bookingStatus:string;inactive:number;seenAt:string;created:string};
 type Review={eventId:string;id:string;name:string;kind:string;detail:string;context:string;channel:string;email:string;happened:string};
 type Data={tags:string[];custom:string[];rows:Row[];review:Review[];admin:boolean;total:number;owners:string[];sources:string[];waiting:number;notices:number;user:string};
-type History={events:{kind:string;channel:string;detail:string;actor:string;beforeState:string;afterState:string;happened:string;campaign:string;isHelp:boolean;review:string}[];
+type History={canReply:boolean;events:{eventId:string|null;senderEmail:string;senderCheckRequired:string|null;subject:string;replyState:string;replyMode:string;replyNote:string;reviewer:string;draft:string;kind:string;channel:string;detail:string;actor:string;beforeState:string;afterState:string;happened:string;campaign:string;isHelp:boolean;review:string}[];
   stats:{opens:number;clicks:number;firstOpen:string;lastOpen:string;readAt:string};queue:{state:string;updated:string;reason:string;campaign:string}[]};
 type Props={view:string;refresh:unknown;onAdd:()=>void;onEdit:(id:string)=>void;onView:(id:string)=>void;navigate:(key:string)=>void;onChange:()=>void};
 const label=(v:string)=>v?.toLowerCase().replaceAll("_"," ").replace(/\b\w/g,c=>c.toUpperCase())||"—";
@@ -31,25 +31,81 @@ function Person({row}:{row:Row}){
   return <span className="lf-person"><i>{row.name.trim().split(/\s+/).map(s=>s[0]).join("").slice(0,2).toUpperCase()||"?"}</i>
     <span><strong>{row.name}</strong><small>{row.email||row.phone||row.instagram||"Lead #"+row.id}</small></span></span>;
 }
+function ManualReply({event:e,row,ready,refresh}:{event:History["events"][number];row:Row;ready:boolean;refresh:()=>void}){
+  const [open,show]=useState(false),[response,write]=useState(""),[busy,pending]=useState(false),[error,alert]=useState("");
+  const pause=e.replyMode==="auto"&&!e.reviewer&&["Waiting","Ready"].includes(e.replyState);
+  async function submit(action:"holdReply"|"manualReply"){
+    if(busy)return;
+    pending(true);alert("");
+    try{
+      await request("",{action,id:row.id,eventId:e.eventId,response:action==="manualReply"?response:undefined});
+      show(action==="holdReply");
+      if(action==="manualReply")write("");
+    }catch(err){alert(message(err))}
+    finally{pending(false);refresh()}
+  }
+  const state=e.replyState;
+  const locked=state==="Sent"?"Reply sent"+(e.reviewer?" by "+e.reviewer:""):
+    state==="Working"?"Processing reply…":
+    state==="Queued"||(!pause&&state==="Ready")?"Reply queued":
+    e.review==="Pending"&&e.senderCheckRequired!=="false"?"Verify the sender in Leads → Review before replying.":
+    e.review==="Dismissed"?"Review dismissed":
+    row.inactive||row.email?.trim().toLowerCase()!==e.senderEmail?.toLowerCase()?"Check the active lead’s primary email before replying.":
+    e.replyMode==="manual"?e.replyNote||state:"";
+  if(locked)return <small role="status">{locked}</small>;
+  return <div className="lf-compose">
+    {state==="Review"&&<small>Waiting for staff review</small>}
+    {!open?<button type="button" className="crm-secondary" disabled={busy}
+      onClick={()=>pause?submit("holdReply"):show(true)}>{pause?"Pause AI & reply manually":"Reply manually"}</button>:
+      <>
+        <label>Reply to {e.senderEmail}
+          <textarea autoFocus rows={5} maxLength={3000} disabled={busy} value={response}
+            placeholder="Write your reply and include your signature" onChange={ev=>write(ev.target.value)}/>
+        </label>
+        {e.draft&&!response&&<button type="button" className="em-link" onClick={()=>write(e.draft)}>Use suggested draft</button>}
+        <small>{ready?"Only your text will be sent. Include any links you want to share.":"Complete email delivery setup on this server to send."}</small>
+        <div className="em-actions">
+          <button type="button" className="crm-primary" disabled={!ready||busy||!response.trim()} onClick={()=>submit("manualReply")}>Send reply</button>
+          <button type="button" className="crm-secondary" disabled={busy} onClick={()=>show(false)}>Cancel</button>
+        </div>
+      </>}
+    {error&&<div className="crm-alert" role="alert">{error}</div>}
+  </div>;
+}
 function Timeline({row}:{row:Row}){
-  const [history,set]=useState<History>();
+  const [history,set]=useState<History>(),[revision,reload]=useState(0);
+  const refresh=()=>reload(n=>n+1);
+  const processing=history?.events.some(e=>["Waiting","Working","Queued","Ready"].includes(e.replyState));
   const [error,alert]=useState("");
   useEffect(()=>{
     const ctrl=new AbortController();
-    request<History>("?id="+row.id,undefined,ctrl.signal).then(set).catch(e=>{if(!ctrl.signal.aborted)alert(message(e))});
-    return ()=>ctrl.abort();
-  },[row.id]);
+    let timer:ReturnType<typeof setTimeout>;
+    const load=async()=>{
+      try{
+        const next=await request<History>("?id="+row.id,undefined,ctrl.signal);
+        if(!ctrl.signal.aborted){set(next);alert("")}
+      }catch(e){if(!ctrl.signal.aborted)alert(message(e))}
+      if(!ctrl.signal.aborted)timer=setTimeout(poll,processing?5000:30000);
+    };
+    function poll(){if(!document.hidden)void load();else timer=setTimeout(poll,10000)}
+    void load();
+    return ()=>{ctrl.abort();clearTimeout(timer)};
+  },[row.id,revision,processing]);
   if(!history)return <p role="status">{error||"Loading activity…"}</p>;
   const {stats,events,queue}=history;
-  return <section className="db-box em-panel lf-history"><h3>Activity history</h3>
+  return <section className="db-box em-panel lf-history">
+    <div className="em-between"><h3>Activity history</h3><button type="button" className="em-link" onClick={refresh}>Refresh</button></div>
+    {error&&<div role="alert">{error}</div>}
     <div className="lf-email"><b>{stats.opens} opens · {stats.clicks} clicks</b><small>{stats.readAt?"Read confirmed · "+when(stats.readAt):"Read unknown"}</small>
       {!!stats.opens&&<small>First open · {when(stats.firstOpen)}<br/>Latest open · {when(stats.lastOpen)}</small>}</div>
     {queue.map((q,i)=><p key={i}><strong>Help email · {q.state}</strong><small>{q.campaign} · {when(q.updated)} {q.reason}</small></p>)}
-    <div className="lf-trail">{events.map((e,i)=><article key={i}>
+    <div className="lf-trail">{events.map((e,i)=><article key={e.eventId?"mail-"+e.eventId:i}>
       <strong>{e.channel} · {label(e.kind)}{e.isHelp?" · Follow-up":""}</strong>
       <small>{when(e.happened)} {e.actor} {e.campaign}</small>
       {e.beforeState!==e.afterState&&<b>{label(e.beforeState)} → {label(e.afterState)}</b>}
+      {e.eventId&&<small>{e.senderEmail} · {e.subject||"Your message"}</small>}
       <p>{e.detail}</p>{e.review&&<small>Review · {e.review}</small>}
+      {e.eventId&&<ManualReply event={e} row={row} ready={history.canReply} refresh={refresh}/>}
     </article>)}<article><strong>First source · {row.source}</strong><small>{when(row.created)}</small></article></div>
   </section>
 }

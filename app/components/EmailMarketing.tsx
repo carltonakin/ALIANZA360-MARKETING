@@ -366,11 +366,13 @@ export function EmailMarketing({visible,pages}:{visible:boolean;pages:LandingSou
         {field("name","Campaign name","Internal name, visible only to your team")}
         <div className="em-fields">{field("sender","From name","Your business or team",100)}<label>Verified sender<input readOnly value={config.from||"Not configured"}/></label>
           {field("reply","Reply-to email","team@example.com",254)}{field("address","Mailing address","Shown in the email footer",350)}</div>
+        {item.reply.trim().toLowerCase()!==config.reply.toLowerCase()&&<p role="status">This campaign uses a different reply address from the server default ({config.reply}). Check receiving for both addresses.</p>}
         <div className="lf-links"><h3>AI Email Assistant</h3>
           <label>Incoming replies<select value={item.aiMode} onChange={e=>patch({aiMode:e.target.value})}>
             <option value="auto">Automatically answer routine questions</option>
-            <option value="review">Draft replies for staff approval</option><option value="off">Track only</option>
+            <option value="review">Draft replies for staff approval</option><option value="off">Manual replies in Activity History</option>
           </select></label>
+          {item.aiMode==="off"&&<p>Open the lead’s Activity history to reply. The assistant will not send a response.</p>}
           {item.aiMode!=="off"&&<><label>Reply guidelines<textarea rows={3} maxLength={1800} value={item.aiGuidance} onChange={e=>patch({aiGuidance:e.target.value})} placeholder="Use a friendly tone. Offer help booking an interview."/></label>
           <p>Uses the default provider in AI Settings and the company profile. Sensitive requests and uncertain matches go to staff. Configure receiving on the reply address.</p></>}
         </div>
@@ -445,7 +447,7 @@ export function EmailMarketing({visible,pages}:{visible:boolean;pages:LandingSou
         <dl className="em-summary">
           <dt>From</dt><dd>{item.sender} &lt;{config.from||"Not configured"}&gt;</dd>
           <dt>Reply to</dt><dd>{item.reply}</dd>
-          <dt>AI replies</dt><dd>{item.aiMode==="auto"?"Send routine replies automatically":item.aiMode==="review"?"Review drafts before sending":"Track only"}</dd>
+          <dt>AI replies</dt><dd>{item.aiMode==="auto"?"Send routine replies automatically":item.aiMode==="review"?"Review drafts before sending":"Manual replies in Activity History"}</dd>
           <dt>Audience</dt><dd>{count} recipients · {groupName} · {item.stage||"All stages"} · {item.source||"All sources"} · {item.tag||"All tags"}</dd>
           <dt>Subject</dt><dd>{item.subject}</dd>
           {item.automate&&<><dt>Automation</dt><dd>3 customer links · One follow-up after the first eligible open</dd></>}
