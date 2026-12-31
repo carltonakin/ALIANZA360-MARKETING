@@ -49,7 +49,7 @@ Do not upload a local `node_modules` directory.
 
 Apply `sql/032_email_marketing.sql` before `sql/033_prospect_groups.sql` on the target CRM database after the prior migrations. Both are included in `npm run db:setup:mssql`. The second migration connects the marketing audience to the prospect groups.
 
-Apply `sql/034_lead_workflow.sql`, `sql/035_workflow_scoring.sql`, `sql/036_lead_marketing.sql`, `sql/037_lead_profiles.sql` and `sql/038_duplicate_protection.sql` in order before starting the updated listener. Follow the [lead workflow setup guide](lead-workflow.md) to preview matches, configure reply and booking webhooks and test the three-link follow-up.
+Apply `sql/034_lead_workflow.sql`, `sql/035_workflow_scoring.sql`, `sql/036_lead_marketing.sql`, `sql/037_lead_profiles.sql`, `sql/038_duplicate_protection.sql` and `sql/039_manual_email_replies.sql` in order before starting the updated listener. Follow the [lead workflow setup guide](lead-workflow.md) to preview matches, configure reply and booking webhooks and test the three-link follow-up.
 
 Templates, audience review, Excel/CSV imports and draft campaigns work without a delivery provider. To enable delivery, set these variables on the server that runs the Social Listener. Use a verified sender and the public HTTPS origin where recipients can open landing pages and unsubscribe.
 
@@ -57,10 +57,11 @@ Templates, audience review, Excel/CSV imports and draft campaigns work without a
 MARKETING_PUBLIC_URL=https://crm.example.com
 RESEND_API_KEY=<server-side API key>
 RESEND_FROM_EMAIL=<verified sender address>
+RESEND_REPLY_TO=<address routed to Resend receiving>
 RESEND_WEBHOOK_SECRET=<webhook signing secret>
 ```
 
-Register `/api/acquisition/webhooks/resend` on that origin as the Resend event endpoint. Keep the listener running for scheduled campaigns. See [Import and group prospects](ai-acquisition.md#import-and-group-prospects) for the workflow.
+Register `/api/acquisition/webhooks/resend` on that origin as the Resend event endpoint. Subscribe to `email.received`, `email.opened` and `email.clicked` along with delivery events. Keep the listener running for scheduled campaigns and replies. See [receiving checks and manual replies](lead-workflow.md#check-receiving-and-reply-manually) for the end-to-end test. See [Import and group prospects](ai-acquisition.md#import-and-group-prospects) for the workflow.
 
 ## Single-app production environment variables
 

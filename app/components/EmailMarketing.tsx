@@ -33,6 +33,39 @@ async function api<T>(body?:object,signal?:AbortSignal):Promise<T>{
   return result;
 }
 function err(e:unknown){return e instanceof Error?e.message:"Please try again."}
+type TestStatus={delivered:string|null;opened:string|null;clicked:string|null;received:string|null;failed:string|null;lead:string|null};
+function TestProgress({id,to}:{id:string;to:string}){
+  const [result,set]=useState<TestStatus>(),[error,alert]=useState(""),[refresh,reload]=useState(0);
+  useEffect(()=>{
+    const ctrl=new AbortController();
+    let timer:ReturnType<typeof setTimeout>,checks=0;
+    async function load(){
+      if(ctrl.signal.aborted)return;
+      try{
+        if(!document.hidden){
+          const data=await api<TestStatus>({action:"testStatus",testId:id},ctrl.signal);
+          if(ctrl.signal.aborted)return;
+          set(data);alert("");
+          if(data.failed||data.opened&&data.clicked&&data.received&&data.delivered)return;
+        }
+      }catch(e){if(!ctrl.signal.aborted)alert(err(e))}
+      if(++checks<60&&!ctrl.signal.aborted)timer=setTimeout(load,10000);
+    }
+    void load();
+    return ()=>{ctrl.abort();clearTimeout(timer)};
+  },[id,refresh]);
+  return <div className="lf-links">
+    <div className="em-between"><strong>Test activity · {to}</strong>
+      <button type="button" className="em-link" onClick={()=>reload(n=>n+1)}>Refresh</button></div>
+    <p>Open the email with images enabled, click a link and reply from that inbox. Test opens and clicks won’t change campaign totals or trigger a follow-up.</p>
+    <div className="em-actions" role="status">{(["delivered","opened","clicked","received"] as const).map(k=>
+      <span className="lf-tag" key={k}>{k==="received"?"Reply received":k[0].toUpperCase()+k.slice(1)} · {result?.[k]?new Date(result[k]).toLocaleTimeString():"Pending"}</span>)}</div>
+    {result?.lead&&<a className="em-link" href={"/dashboard?view=Leads&lead="+result.lead} target="_blank" rel="noreferrer">Open Activity history to reply ↗</a>}
+    {result?.failed&&<p role="alert">Resend reported a delivery problem. Check the message in Resend.</p>}
+    <small>An open is an estimate. Replies without threading headers may appear only in Incoming email.</small>
+    {error&&<p role="alert">{error}</p>}
+  </div>;
+}
 function blank(config?:Library["config"],design:Design=templates[5]):Message {
   return {...designOnly(design),name:"",tag:"",aiMode:"auto",aiGuidance:"",groupId:"",sender:config?.sender||"",reply:config?.reply||"",address:"",stage:"",source:"",delivery:"now",scheduled:""};
 }
@@ -223,6 +256,7 @@ export function EmailMarketing({visible,pages}:{visible:boolean;pages:LandingSou
   const [refresh,refreshAudience]=useState(0);
   const [confirmed,confirm]=useState(false);
   const [test,setTest]=useState("");
+  const [lastTest,track]=useState<{id:string;to:string}>();
   const [sample,setSample]=useState("");
   const [filter,setFilter]=useState("All");
   const [search,setSearch]=useState("");
@@ -280,7 +314,7 @@ export function EmailMarketing({visible,pages}:{visible:boolean;pages:LandingSou
   }
   function reset(){
     recipients(undefined);setSample("");
-    setError("");notify("");setDiscard(false);toggleSaveAs(false);setSaveAs("");setTest("");confirm(false);move(0);inspect(undefined);cancel(undefined);window.scrollTo(0,0);
+    setError("");notify("");setDiscard(false);toggleSaveAs(false);setSaveAs("");setTest("");track(undefined);confirm(false);move(0);inspect(undefined);cancel(undefined);window.scrollTo(0,0);
   }
   function start(design?:Design,campaign?:Campaign,copy=false){
     reset();
@@ -321,8 +355,8 @@ export function EmailMarketing({visible,pages}:{visible:boolean;pages:LandingSou
     try{
       const saveTemplate=action==="saveAs"||action==="template";
       const payload=saveTemplate&&item?{...blank(),...designOnly(item),name:action==="saveAs"?saveAs:item.name}:item;
-      await api({action:saveTemplate?"template":action,id:action==="template"?work?.id:id,clientId:work?.clientId,item:payload,confirm:confirmed,version:audience?.version,to:test});
-      if(action==="test"){notify("Resend accepted the test email for "+test+".");return}
+      const result=await api<{testId?:string}>({action:saveTemplate?"template":action,id:action==="template"?work?.id:id,clientId:work?.clientId,item:payload,confirm:confirmed,version:audience?.version,to:test});
+      if(action==="test"){if(result.testId)track({id:result.testId,to:test});notify("Resend accepted the test email for "+test+".");return}
       if(action==="saveAs"){notify("Template saved.");toggleSaveAs(false);setSaveAs("")}
       else {
         reset();edit(undefined);setTab(action==="template"?"Templates":"Campaigns");setFilter("All");setSearch("");
@@ -438,7 +472,8 @@ export function EmailMarketing({visible,pages}:{visible:boolean;pages:LandingSou
           {item.url&&<a href={item.url} target="_blank" rel="noopener noreferrer" className="em-link">Check button destination</a>}
           <label>Send a test to<input type="email" placeholder="Your email address" value={test} onChange={e=>setTest(e.target.value)}/></label>
           <button className="crm-secondary" disabled={!config.canTest||busy||!emailValid(test)} onClick={()=>run("test")}><Icon name="send" size={17}/>Send test email</button>
-          <p>Tests are sent only to the entered address and use Alex as the example contact.</p>
+          <p>Tests are sent only to the entered address and use Alex as the example contact. A reply may create a lead for that address.</p>
+          {lastTest&&<TestProgress key={lastTest.id} {...lastTest}/>}
           {setupNote}
         </section><EmailPreview item={item} first={audience?.sample.find(s=>s.email===sample)?.firstName}/>
       </div>}

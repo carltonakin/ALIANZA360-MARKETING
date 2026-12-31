@@ -218,7 +218,7 @@ export class LeadWorkflow{
     const parent=str(headers["in-reply-to"],500);
     const subject=str(msg.subject||event.data.subject,240).replace(/[\r\n]/g," ");
     const parentId=str(msg.message_id||headers["message-id"]||event.data.message_id,500);
-    const thread=await this.assistant.thread(email,parent,subject);
+    const thread=/^(?:re\s*:\s*)*\[Test\]/i.test(subject)?null:await this.assistant.thread(email,parent,subject);
     const key="inbound:"+provider;
     const recorded=await this.reply({eventKey:key,email,channel:"Email",detail,context:thread?.matched?thread.question:"",
       campaign:thread?.campaign,review:failedAuth,happened:event.created_at,mailHeaders:{subject,receivedMessageId:parentId,inReplyTo:parent,senderCheckRequired:failedAuth}});
@@ -233,6 +233,7 @@ export class LeadWorkflow{
     if(event.type==="email.received")return this.incoming(event);
     const provider=str(event.data?.email_id,255),kind=str(event.type,60).replace(/^email\./,"");
     if(!provider||!webhookId)fail("Missing signed delivery identifier.");
+    if(event.data?.tags?.crm_source==="email_test")return this.mail.testEvent(event,webhookId);
     const {recordset:[row]}=await this.query(`
        SELECT r.Email email,r.FirstName firstName,r.CampaignId campaign,c.ContentJson content,0 isHelp,r.LeadId leadId,r.FirstAttempt started,NULL aiReply,NULL replyMode,NULL replySubject
        FROM dbo.MarketingEmailRecipients r JOIN dbo.MarketingEmailCampaigns c ON c.CampaignId=r.CampaignId WHERE r.ProviderId=@provider

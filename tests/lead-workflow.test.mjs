@@ -207,3 +207,102 @@ test("marketing retains the primary identity and acquisition delivery stops for 
  const worker=new AcquisitionEmailWorker({env:{},repository:{isPrimaryAcquisitionEmail:async(id,email)=>{assert.equal(id,3);assert.equal(email,"old@example.com");return false}}});
  await assert.rejects(worker.prepareAttempt({prospectId:3,contactValue:"old@example.com",emailPayload:{to:"old@example.com"}}),{code:"PRIMARY_EMAIL_CHANGED",retryable:false});
 });
+
+const signedFixture=()=>{
+  const secret=Buffer.from("test-only-credential");
+  const env={RESEND_API_KEY:"mock",RESEND_WEBHOOK_SECRET:"whsec_"+secret.toString("base64"),
+    RESEND_FROM_EMAIL:"Team <test@example.invalid>",RESEND_REPLY_TO:"replies@example.invalid",MARKETING_PUBLIC_URL:"https://crm.example.invalid"};
+  const worker=new AcquisitionEmailWorker({env});
+  const mail=new EmailMarketingService({},env);
+  const run=(flow,event,valid=true)=>{
+    const raw=JSON.stringify(event),id="msg_"+event.type,timestamp=String(Math.floor(Date.now()/1000));
+    const signature="v1,"+createHmac("sha256",secret).update(id+"."+timestamp+"."+raw).digest("base64");
+    return worker.handleWebhook(valid?raw:raw+" ",{id,timestamp,signature},e=>flow.emailEvent(e,id));
+  };
+  return {run,mail};
+};
+test("signed delivery, open, click and inbound webhooks reach the correct marketing activity handlers",async()=>{
+  const {mail,run}=signedFixture();
+  const updates=[],events=[];
+  mail.query=async(sql,params)=>{
+    if(sql.includes("SET XACT_ABORT")){updates.push(params.event);return {recordset:[{ok:1}]}}
+    if(sql.includes("OUTER APPLY"))return {recordset:[]};
+    return {recordset:[{email:"qa@example.invalid",leadId:8,content:JSON.stringify(item),campaign:3}]};
+  };
+  mail.adapter.getClient=()=>({emails:{receiving:{get:async id=>({data:{from:"qa@example.invalid",message_id:"<"+id+"@example.invalid>",
+    headers:{"In-Reply-To":"<original@example.invalid>"},text:"Please tell me more",subject:"Re: Information"}})}}});
+  const flow=new LeadWorkflow(mail,{});
+  flow.record=async data=>events.push(data);
+  const event=kind=>({type:"email."+kind,data:{email_id:kind==="received"?"incoming":"outgoing",tags:{crm_source:"email_marketing"},
+    message_id:"<original@example.invalid>",...(kind==="clicked"?{click:{link:item.appleUrl}}:{})}});
+  await assert.rejects(run(flow,event("opened"),false),/signature/);
+  for(const kind of ["delivered","opened","clicked","received"])await run(flow,event(kind));
+  assert.deepEqual(updates,["delivered","opened","clicked"]);
+  assert.equal(events[1].help.subject,item.helpSubject);
+  assert.equal(events[2].tag,"Apple clicked");
+  assert.equal(events[3].evidence.receivedMessageId,"<incoming@example.invalid>");
+  assert.equal(events[3].evidence.inReplyTo,"<original@example.invalid>");
+  assert.equal(events[3].kind,"Reply");
+});
+test("signed preview opens and clicks are visible without triggering sales activity or another email",async()=>{
+  const {mail,run}=signedFixture();
+  const events=[];
+  mail.query=async(sql,p)=>{assert.match(sql,/Email test/);events.push(p)};
+  const flow=new LeadWorkflow(mail,{});
+  flow.record=async()=>assert.fail("A test email must not affect a lead");
+  for(const kind of ["delivered","opened","clicked"]){
+    await run(flow,{type:"email."+kind,data:{email_id:"test-id",tags:{crm_source:"email_test"},message_id:"<test@example.invalid>"}});
+  }
+  assert.deepEqual(events.map(e=>e.kind),["delivered","opened","clicked"]);
+  assert.ok(events.every(e=>e.provider==="test-id"));
+});
+test("manual reply delivery works without AI, preserves the thread and uses only staff text",async()=>{
+  const {mail}=signedFixture();
+  const payloads=[],writes=[];
+  const job={id:2,lead:21,mode:"manual",token:"sample",attempts:1,created:new Date(),email:"person@example.invalid",
+    subject:"Re: Question",parent:"<mail@example.invalid>",response:"My answer <3",content:null};
+  mail.adapter.getClient=()=>({emails:{send:async(payload,opts)=>{payloads.push({payload,opts});return {data:{id:"accepted"}}}}});
+  mail.query=async(sql,params)=>{
+    if(sql.includes("DECLARE @claim"))return {recordset:[job]};
+    if(sql.includes("SELECT 1 ok FROM"))return {recordset:[{ok:true}]};
+    writes.push(params);return {recordset:[]};
+  };
+  const flow=new LeadWorkflow(mail,{});
+  await flow.assistant.process();
+  assert.equal(payloads.length,1);
+  const {payload,opts}=payloads[0];
+  assert.equal(payload.to,job.email);assert.equal(payload.text,job.response);assert.equal(payload.html,undefined);
+  assert.equal(payload.replyTo,"replies@example.invalid");assert.equal(payload.subject,job.subject);
+  assert.equal(payload.headers["Auto-Submitted"],undefined);assert.equal(payload.headers["In-Reply-To"],job.parent);
+  assert.equal(payload.headers.References,job.parent);assert.equal(opts.idempotencyKey,"marketing-reply-sample");
+  assert.equal(writes[0].sent,"accepted");
+});
+test("staff sends are bound to inbound event IDs and duplicate or blocked work is rejected",async()=>{
+  const {mail}=signedFixture();
+  const user={isActive:true,username:"Staff"};
+  const body={action:"manualReply",id:10,eventId:15,recipient:"untrusted@example.invalid",response:"Thanks"};
+  const calls=[];
+  mail.query=async(sql,params)=>{calls.push(params);return {recordset:[{ok:calls.length===1,blocked:calls.length===3}]}};
+  const flow=new LeadWorkflow(mail,{});
+  await assert.rejects(flow.edit(body,{}),/Sign in/);
+  await assert.rejects(flow.edit({...body,response:" "},user),/Enter a reply/);
+  await assert.rejects(flow.edit({...body,response:"x".repeat(3001)},user),/3,000/);
+  await flow.edit(body,user);
+  assert.deepEqual(calls[0],{event:15,lead:10,hold:false,response:"Thanks",actor:"Staff"});
+  await assert.rejects(flow.edit(body,user),/already being handled/);
+  await assert.rejects(flow.edit(body,user),/primary email/);
+});
+test("the administrator can inspect receiving and separate tracking settings without exposing unrelated mail",async()=>{
+  const {mail}=signedFixture();
+  const list=data=>({list:async()=>({data:{data}})});
+  mail.adapter.getClient=()=>({emails:{receiving:list([{id:"one",to:["replies@example.invalid"]},{id:"other",to:["private@example.invalid"]}])},
+    domains:list([{name:"example.invalid",open_tracking:true,click_tracking:false,capabilities:{receiving:"enabled"}}]),
+    webhooks:list([{endpoint:"https://crm.example.invalid/api/acquisition/webhooks/resend",status:"enabled",events:["email.received","email.opened"]}])});
+  mail.query=async(sql,params)=>{assert.deepEqual(JSON.parse(params.ids),["one"]);return {recordset:[{recorded:1}]}};
+  const flow=new LeadWorkflow(mail,{});
+  await assert.rejects(flow.edit({action:"checkReceiving"},{isActive:true,role:"BASIC"}),/administrator/);
+  const result=await flow.edit({action:"checkReceiving"},{isActive:true,role:"ADMIN"});
+  assert.equal(result.matching,1);assert.equal(result.openTracking,true);assert.equal(result.clickTracking,false);
+  assert.equal(result.webhook,"enabled");assert.equal(result.opened,"enabled");assert.equal(result.clicked,"missing");
+  assert.doesNotMatch(JSON.stringify(result),/private|whsec_|mock/);
+});

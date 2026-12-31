@@ -148,14 +148,20 @@ export class EmailAssistant {
     const received=await list(client.emails.receiving);
     const hooks=await list(client.webhooks);
     const targets=hooks?.data.filter(h=>h.endpoint?.replace(/\/$/,"")===endpoint)||[];
-    const active=targets.some(h=>h.status==="enabled"&&h.events?.includes("email.received"));
+    const subscription=event=>!endpoint?"missingURL":targets.some(h=>h.status==="enabled"&&h.events?.includes(event))
+      ?"enabled":!hooks||hooks.has_more?"unknown":"missing";
+    const domains=await list(client.domains);
+    const domainOf=address=>address?.split("@").pop()?.toLowerCase();
+    const sender=domains?.data.find(d=>d.name===domainOf(status.from));
+    const dest=domains?.data.find(d=>d.name===domainOf(reply));
     const ids=received?.data.filter(msg=>(msg.received_for?.length?msg.received_for:msg.to||[])
       .some(address=>typeof address==="string"&&address.trim().toLowerCase()===reply))
       .map(msg=>msg.id).filter(Boolean)||[];
     const {recordset:[row]}=await this.query(`SELECT COUNT(*) recorded FROM dbo.CrmFlowEvents
       WHERE EventKey IN (SELECT CONCAT('inbound:',value) FROM OPENJSON(@ids))`,{ids:JSON.stringify(ids)});
     return {endpoint,reply,readable:!!received,checked:received?.data.length||0,matching:ids.length,recorded:row.recorded,
-      webhook:!endpoint?"missingURL":active?"enabled":!hooks||hooks.has_more?"unknown":"missing",
+      webhook:subscription("email.received"),opened:subscription("email.opened"),clicked:subscription("email.clicked"),
+      openTracking:sender?.open_tracking??null,clickTracking:sender?.click_tracking??null,receiving:dest?.capabilities?.receiving??"unknown",
       signingSecret:!!adapter.configuration.webhookConfigured};
   }
   async inbox(user){

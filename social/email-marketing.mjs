@@ -203,6 +203,20 @@ export class EmailMarketingService {
   async action(body,user=null){
     const action=body?.action;
     if(["previewOptIns","recordOptIns"].includes(action))return this.bulkConsent(body,user);
+    if(action==="testStatus"){
+      if(!uuid.test(body.testId))fail("Choose a valid test email.");
+      const {recordset:[status]}=await this.query(`SELECT
+        MIN(CASE WHEN t.Kind='delivered' THEN t.Happened END) delivered,
+        MIN(CASE WHEN t.Kind='opened' THEN t.Happened END) opened,
+        MIN(CASE WHEN t.Kind='clicked' THEN t.Happened END) clicked,
+        MIN(CASE WHEN t.Kind IN ('bounced','failed','suppressed','complained') THEN t.Happened END) failed,
+        MIN(r.Happened) received,MAX(r.LeadId) lead
+        FROM dbo.CrmFlowEvents t LEFT JOIN dbo.CrmFlowEvents r
+         ON r.Channel='Email' AND r.EventKey LIKE 'inbound:%'
+         AND JSON_VALUE(r.Evidence,'$.inReplyTo')=NULLIF(JSON_VALUE(t.Evidence,'$.messageId'),'')
+        WHERE t.Channel='Email test' AND t.ProviderId=@provider`,{provider:body.testId});
+      return status;
+    }
     if(action==="audience"){
       const all=await this.matching(body);
       const rows=await this.audience(body,all);
@@ -247,8 +261,8 @@ export class EmailMarketingService {
       const blocked=await this.query(`SELECT 1 FROM dbo.MarketingContactDirectory WHERE Email=@to AND Permission IN ('Suppressed','Unsubscribed')
         UNION ALL SELECT 1 FROM dbo.MarketingEmailPreferences WHERE Email=@to AND Subscribed=0`,{to});
       if(blocked.recordset.length)fail("This address is suppressed or unsubscribed.");
-      await this.send(item,{email:to,firstName:"Alex"},"test-"+randomUUID());
-      return {ok:true};
+      const testId=await this.send(item,{email:to,firstName:"Alex"},"test-"+randomUUID());
+      return {ok:true,testId};
     }
     if(!["save","launch"].includes(action)||!uuid.test(body.clientId))fail("Invalid campaign request.");
     const launch=action==="launch";
@@ -314,6 +328,18 @@ export class EmailMarketingService {
     const result=await this.adapter.getClient().emails.send(payload,{idempotencyKey:"marketing-"+key,signal:AbortSignal.timeout(15000)});
     if(!result.data?.id)fail("Resend did not accept this message. Check the verified sender and sending limits.",422);
     return result.data.id;
+  }
+  // Test delivery signals stay separate from campaign counts, scoring and follow-ups.
+  async testEvent(event,webhookId){
+    const provider=text(event.data.email_id,255),kind=event.type.slice(6);
+    const evidence=JSON.stringify({messageId:text(event.data.message_id,500)});
+    const happened=new Date(event.data.click?.timestamp||event.created_at||Date.now());
+    if(!provider||!webhookId||!Number.isFinite(+happened))fail("Invalid email test event.");
+    await this.query(`INSERT dbo.CrmFlowEvents(EventKey,ProviderId,Channel,Kind,Happened,Evidence)
+      SELECT @key,@provider,'Email test',@kind,@happened,@evidence
+      WHERE NOT EXISTS(SELECT 1 FROM dbo.CrmFlowEvents WITH(UPDLOCK,HOLDLOCK) WHERE EventKey=@key)`,
+      {key:"test:"+webhookId,provider,kind,happened,evidence});
+    return {ok:true};
   }
   async event(event){
     const type=event.type?.split(".")[1];

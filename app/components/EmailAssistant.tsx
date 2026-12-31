@@ -8,7 +8,7 @@ type Reply = {
 };
 type Receiving={admin:boolean;address:string;usesDefault:boolean;total:number;latest:string|null;
   recent:{id:string;lead:string|null;email:string;subject:string;happened:string;kind:string;state:string|null}[]};
-type Check={readable:boolean;checked:number;matching:number;recorded:number;webhook:"enabled"|"missing"|"missingURL"|"unknown";endpoint:string;reply:string;signingSecret:boolean};
+type Check={openTracking:boolean|null;clickTracking:boolean|null;receiving:string;clicked:string;opened:string;readable:boolean;checked:number;matching:number;recorded:number;webhook:"enabled"|"missing"|"missingURL"|"unknown";endpoint:string;reply:string;signingSecret:boolean};
 type Inbox={provider:string;rows:Reply[];receiving:Receiving};
 async function assistant<T>(body:object,signal?:AbortSignal):Promise<T>{
   const res=await fetch("/api/lead-workflow",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body),signal});
@@ -27,7 +27,7 @@ function ReceivingStatus({info}:{info:Receiving}){
   }
   return <section className="db-box em-panel">
     <div className="em-between"><h3>Incoming email</h3>
-      {info.admin&&<button className="crm-secondary" disabled={busy} onClick={inspect}>{busy?"Checking…":"Check receiving"}</button>}</div>
+      {info.admin&&<button className="crm-secondary" disabled={busy} onClick={inspect}>{busy?"Checking…":"Check receiving & tracking"}</button>}</div>
     <p>Default reply address · <strong>{info.address||"Missing"}</strong>{info.usesDefault&&" (using the sender address)"}</p>
     <p>{info.latest?info.total+" received · Latest on "+new Date(info.latest).toLocaleString():"No incoming emails recorded yet. Reply from a test mailbox to verify receiving."}</p>
     {error&&<div role="alert" className="crm-alert">{error}</div>}
@@ -36,6 +36,9 @@ function ReceivingStatus({info}:{info:Receiving}){
       <p>{{enabled:"The CRM webhook subscribes to email.received.",missing:"No enabled email.received subscription found at this endpoint.",
         unknown:"Webhook status unavailable. Check the endpoint in Resend.",missingURL:"Set MARKETING_PUBLIC_URL to the public HTTPS origin."}[check.webhook]}</p>
       {check.endpoint&&<small>{check.endpoint}</small>}
+      <p>Receiving domain · {check.receiving}</p>
+      <p>Open tracking · {check.openTracking===null?"unknown":check.openTracking?"on":"off"} · Webhook {check.opened}</p>
+      <p>Click tracking · {check.clickTracking===null?"unknown":check.clickTracking?"on":"off"} · Webhook {check.clicked}</p>
       {!check.signingSecret&&<p>Set RESEND_WEBHOOK_SECRET to this webhook’s signing secret.</p>}
       {check.readable&&<p>Of the {check.checked} most recent Resend messages checked, {check.matching} were addressed to {check.reply}. The CRM recorded {check.recorded} of those messages.</p>}
       {check.matching>check.recorded&&<p>Review webhook attempts in Resend for missing messages. Automatic replies and empty messages are ignored.</p>}

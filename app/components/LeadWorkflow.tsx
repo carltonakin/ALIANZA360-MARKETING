@@ -59,7 +59,7 @@ function ManualReply({event:e,row,ready,refresh}:{event:History["events"][number
       onClick={()=>pause?submit("holdReply"):show(true)}>{pause?"Pause AI & reply manually":"Reply manually"}</button>:
       <>
         <label>Reply to {e.senderEmail}
-          <textarea autoFocus rows={5} maxLength={3000} disabled={busy} value={response}
+          <textarea rows={5} maxLength={3000} disabled={busy} value={response}
             placeholder="Write your reply and include your signature" onChange={ev=>write(ev.target.value)}/>
         </label>
         {e.draft&&!response&&<button type="button" className="em-link" onClick={()=>write(e.draft)}>Use suggested draft</button>}

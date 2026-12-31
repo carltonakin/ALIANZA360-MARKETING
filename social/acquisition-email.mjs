@@ -486,7 +486,7 @@ export class AcquisitionEmailWorker {
     if(eventType==="email.received"&&onMarketingEvent)return onMarketingEvent(event);
     if (!RESEND_EMAIL_EVENTS.has(eventType)) return { ignored: true, eventType };
     const tags = event?.data?.tags && typeof event.data.tags === "object" ? event.data.tags : {};
-    if (tags[ACQUISITION_TAG_NAME] === "email_marketing" && onMarketingEvent) return onMarketingEvent(event);
+    if (["email_marketing", "email_test"].includes(tags[ACQUISITION_TAG_NAME]) && onMarketingEvent) return onMarketingEvent(event);
     if (clean(tags[ACQUISITION_TAG_NAME], 256) !== ACQUISITION_TAG_VALUE) {
       return { ignored: true, eventType, reason: "foreign_application" };
     }
