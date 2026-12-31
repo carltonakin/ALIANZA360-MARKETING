@@ -43,3 +43,8 @@
 .lf .lf-contact-form .lf-profile{grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
 .lf .lf-contact-form :is(input,textarea){width:100%;min-width:0}
 .lf .lf-contacts p{margin:6px 0;color:#52627a}
+
+.lead-duplicate{margin:12px 0;border:1px solid #f1bb77;border-radius:10px;padding:12px 14px;background:#fff7e8;color:#813b0a;font-size:14px;line-height:1.55}
+.lead-duplicate ul{margin:4px 0 0;padding-left:20px}
+.lead-duplicate a{color:#773000;font-weight:700;text-decoration:underline}
+.lf small.lf-conflict{font-weight:650;color:#994507}

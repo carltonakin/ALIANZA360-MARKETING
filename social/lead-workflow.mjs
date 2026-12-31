@@ -97,6 +97,10 @@ export class LeadWorkflow{
       AND (@tag='' OR EXISTS(SELECT 1 FROM dbo.CrmAllTags a WHERE a.LeadId=d.id AND a.Name=@tag))
       AND (@q='' OR CHARINDEX(@q,CONCAT(d.id,' ',d.name,' ',d.email,' ',d.phone,' ',p.capturedIg,' ',p.Company,' ',p.FirstName,' ',p.LastName,' ',p.Facebook,' ',p.[X],' ',p.SocialUsername,' ',d.ownerName,' ',d.source))>0);
       SELECT d.*,recent.detail latest,recent.happened lastEvent,
+       (SELECT DISTINCT CASE i.channel WHEN 'email' THEN 'Email' WHEN 'instagram' THEN 'Instagram' WHEN 'facebook' THEN 'Facebook' ELSE 'X' END name
+        FROM dbo.CrmIdentityIndex i WHERE i.leadId=d.id AND i.origin<>'C' AND EXISTS(
+         SELECT 1 FROM dbo.CrmIdentityIndex j WHERE j.channel=i.channel AND j.normalized=i.normalized AND j.leadId<>i.leadId)
+        FOR JSON PATH) duplicateFields,
        (SELECT DISTINCT g.GroupName name FROM dbo.CrmProspectLink x JOIN dbo.ProspectGroupMembers m ON x.ProspectId=m.ProspectId
          JOIN dbo.ProspectGroups g ON g.GroupId=m.GroupId WHERE x.LeadId=d.id FOR JSON PATH) memberships,
        (SELECT e.Name name FROM dbo.CrmAllTags e WHERE e.LeadId=d.id ORDER BY e.Name FOR JSON PATH) tags
@@ -118,7 +122,7 @@ export class LeadWorkflow{
       SELECT Name name FROM dbo.CrmTagOptions ORDER BY Name;
       SELECT Name name FROM dbo.CrmTags ORDER BY Name;
       DROP TABLE #chosen;`,{mode,source,q,tag,stage,target,offset:board?0:(page-1)*50,limit:board?2147483647:50,user:user.username});
-    return {rows:rows.map(({capturedIg,...r})=>({...r,...leadProfile({...r,instagram:capturedIg||r.instagram}),id:Number(r.id),memberships:JSON.parse(r.memberships||"[]").map(g=>g.name),tags:JSON.parse(r.tags||"[]").map(t=>t.name)})),
+    return {rows:rows.map(({capturedIg,...r})=>({...r,...leadProfile({...r,instagram:capturedIg||r.instagram}),id:Number(r.id),duplicateFields:JSON.parse(r.duplicateFields||"[]").map(v=>v.name),memberships:JSON.parse(r.memberships||"[]").map(g=>g.name),tags:JSON.parse(r.tags||"[]").map(t=>t.name)})),
       ...counts,tags:tags.map(t=>t.name),custom:custom.map(t=>t.name),owners:owners.map(o=>o.name),sources:sources.map(s=>s.source),review,user:user.username,admin:user.role==="ADMIN"};
   }
   async history(lead,user){
@@ -143,6 +147,16 @@ export class LeadWorkflow{
   }
   async edit(body,user){
     const action=body.action;
+    if(action==="checkIdentities"){
+      if(!user?.isActive)fail("Sign in to check lead details.",401);
+      const contact=body.forContact===true;
+      const {recordset}=await this.query(`SELECT DISTINCT channel,leadId,
+        CASE WHEN origin='C' THEN 'contact' ELSE 'lead' END ownerType
+        FROM dbo.CrmIdentityMatches(@email,@ig,@fb,@x,@lead,@contact) ORDER BY channel,leadId`,
+        {email:str(body.email,320),ig:str(body.instagram,500),fb:str(body.facebook,500),x:str(body.x,500),
+          lead:!contact&&body.id?id(body.id):null,contact:contact&&body.contactId?id(body.contactId):null});
+      return {conflicts:recordset};
+    }
     if(["contacts","saveContact","archiveContact"].includes(action))return leadContacts(this.mail,body,user);
     if(action==="assistantInbox")return this.assistant.inbox();
     if(["approveReply","dismissReply"].includes(action))return this.assistant.review(body,user);

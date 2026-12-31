@@ -4832,6 +4832,9 @@ export async function createSocialListenerApp({
         })
       );
 
+      // SQL Server can wrap a trigger error in a second request error.
+      const conflict=[error,...(error?.precedingErrors||[])].find(e=>e?.number===53801);
+      if(conflict)return json({error:safeMessage(conflict)},409);
       const status = error?.number===53703 ? 409 :
         Number.isInteger(error?.statusCode) ? error.statusCode : 500;
 

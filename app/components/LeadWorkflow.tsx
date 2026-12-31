@@ -1,11 +1,12 @@
 "use client";
+import {useIdentityCheck} from "./IdentityCheck";
 import {ImportProspects} from "./ProspectDirectory";
 import {useEffect,useState, type FormEvent} from "react";
 import {temperatures} from "../../lib/lead-workflow.mjs";
 import {Icon} from "./CrmIcon";
 
 type Row={id:number;name:string;firstName:string;lastName:string;company:string;displayCompany:string;facebook:string;x:string;email:string;phone:string;instagram:string;source:string;temperature:string;stage:string;score:number;intent:string;crmNotes:string;latest:string;lastEvent:string;
-  memberships:string[];tags:string[];ownerName:string;dueAt:string;nextAction:string;notes:string;revision:number;pinned:number|null;reason:string;convertedAt:string;
+  duplicateFields:string[];memberships:string[];tags:string[];ownerName:string;dueAt:string;nextAction:string;notes:string;revision:number;pinned:number|null;reason:string;convertedAt:string;
   appointment:string;zone:string;bookingStatus:string;inactive:number;seenAt:string;created:string};
 type Review={eventId:string;id:string;name:string;kind:string;detail:string;context:string;channel:string;email:string;happened:string};
 type Data={tags:string[];custom:string[];rows:Row[];review:Review[];admin:boolean;total:number;owners:string[];sources:string[];waiting:number;notices:number;user:string};
@@ -83,6 +84,7 @@ const contactInputs=[
 ] as const;
 function LeadContacts({leadId,changed}:{leadId:number;changed:()=>void}){
   const [contacts,setContacts]=useState<Contact[]>(),[draft,edit]=useState<Contact>();
+  const {blocked,warning}=useIdentityCheck({email:draft?.email},leadId,true,draft?.id);
   const [error,setError]=useState(""),[busy,setBusy]=useState(false),[attempt,retry]=useState(0);
   useEffect(()=>{
     const controller=new AbortController();
@@ -92,7 +94,7 @@ function LeadContacts({leadId,changed}:{leadId:number;changed:()=>void}){
     return ()=>controller.abort();
   },[leadId,attempt]);
   async function save(person:Contact,archive=false){
-    if(busy||archive&&!window.confirm("Archive "+person.name+" from this lead?"))return;
+    if(busy||(!archive&&blocked)||archive&&!window.confirm("Archive "+person.name+" from this lead?"))return;
     setBusy(true);setError("");
     try{
       const data=await request<{contacts:Contact[]}>("",{...person,id:leadId,contactId:person.id,action:archive?"archiveContact":"saveContact"});
@@ -114,7 +116,8 @@ function LeadContacts({leadId,changed}:{leadId:number;changed:()=>void}){
             onChange={e=>edit({...draft,[field]:e.target.value})}/></label>)}
         <label>Address<textarea rows={2} maxLength={600} value={draft.address} onChange={e=>edit({...draft,address:e.target.value})}/></label>
       </div>
-      <div className="em-actions"><button className="crm-primary" disabled={busy||!draft.name.trim()}>{busy?"Saving…":"Save contact"}</button>
+      {warning}
+      <div className="em-actions"><button className="crm-primary" disabled={busy||blocked||!draft.name.trim()}>{busy?"Saving…":"Save contact"}</button>
         <button type="button" className="crm-secondary" disabled={busy} onClick={()=>{edit(undefined);setError("")}}>Cancel</button></div>
     </form>}
     {!!contacts?.length&&<div className="lf-people">{contacts.map(person=><article key={person.id}>
@@ -148,6 +151,7 @@ function LeadEditor({row,data,save,pending,back,onEdit,onView,changed}:{changed:
           ["Primary email",row.email],["Phone",row.phone],["Instagram",row.instagram],["Facebook",row.facebook],["X",row.x]].map(([key,value])=>
           <div key={key}><dt>{key}</dt><dd>{value||"—"}{key==="Company"&&!row.company&&value&&<small> • Suggested</small>}</dd></div>)}
       </dl>
+      {!!row.duplicateFields?.length&&<div className="lead-duplicate" role="alert">Shared details found · {row.duplicateFields.join(", ")}. Open Edit primary lead to check the matching records.</div>}
       {row.inactive===1&&<strong>Inactive or opted out · Excluded from outreach</strong>}
       {row.reason&&<div className="em-success"><b>{row.reason}</b> · {when(row.convertedAt)}</div>}
       <TagPicker row={row} data={data} changed={changed}/>
@@ -224,7 +228,7 @@ export function LeadWorkflow(props:Props){
     {notice&&<div role="status" className="em-success">{notice}</div>}</>;
   if(!data)return <div className="em lf">{feedback}{!error&&<section className="db-box em-panel">Loading lead records…</section>}</div>;
   if(upload)return <div className="em lf"><ImportProspects groups={[]} initialGroup="" leadTags={data.custom} onClose={()=>importing(false)} onSaved={r=>{
-    importing(false);move(1);filter("");find("");chooseTag("");chooseStage("");setTarget("");notify(r.created+" new Cold leads · "+r.assigned+" existing matches · "+(r.issues.length+r.results.length-r.created-r.assigned)+" skipped or combined");reload(n=>n+1);onChange()
+    importing(false);move(1);filter("");find("");chooseTag("");chooseStage("");setTarget("");notify(r.created+" new Cold leads · "+r.assigned+" existing matches · "+(r.issues.length+r.results.length-r.created-r.assigned)+" skipped or rejected");reload(n=>n+1);onChange()
   }}/></div>;
   if(selected)return <div className="em lf">{feedback}<LeadEditor changed={()=>reload(n=>n+1)} key={selected.id} row={selected} data={data} pending={pending} save={save} back={()=>open()} onEdit={props.onEdit} onView={props.onView}/></div>;
   return <div className="em lf">
@@ -265,7 +269,7 @@ export function LeadWorkflow(props:Props){
       })}</div>:<section className="db-box lf-table"><div className="em-table"><table>
         <thead><tr><th>Primary lead</th><th>Company</th><th>First source</th><th>Stage</th><th>{customers?"Conversion":"Interest"}</th><th>Latest activity</th><th>Owner</th></tr></thead>
         <tbody>{data.rows.map(r=><tr key={r.id} onClick={()=>open(r)}>
-          <td><button onClick={()=>open(r)}><Person row={r}/></button><small>#{r.id} {r.memberships.join(" · ")}</small></td>
+          <td><button onClick={()=>open(r)}><Person row={r}/></button>{!!r.duplicateFields?.length&&<small className="lf-conflict">Duplicate · {r.duplicateFields.join(", ")}</small>}<small>#{r.id} {r.memberships.join(" · ")}</small></td>
           <td className="lf-company">{r.displayCompany}</td>
           <td>{r.source}<small>{r.tags.filter(t=>!t.startsWith("Source · ")).join(" · ")}</small></td><td><span className={"lf-tag lf-"+r.stage}>{r.stage}</span>{!!r.inactive&&<small>Inactive</small>}</td>
           <td>{r.stage==="Customer"?<>{r.reason||"Customer"}<small>{r.bookingStatus}</small>{r.ownerName===data.user&&!r.seenAt&&r.reason&&<b>New update</b>}</>:<span className={"lf-tag lf-"+r.temperature}>{label(r.temperature)} · {r.score}</span>}</td>

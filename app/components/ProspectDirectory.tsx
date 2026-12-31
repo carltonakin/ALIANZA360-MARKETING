@@ -59,7 +59,7 @@ export function ImportProspects({config,groups,onClose,onSaved,initialGroup,lead
     setError("");setBusy(true);
     try{
       const chosen=mapping.filter(Boolean);
-      if(!chosen.some(key=>["companyName","contactName","firstName","lastName","email",...(direct?["phone","instagram"]:[])].includes(key)))throw new Error(direct?"Map an email, phone or Instagram column.":"Map at least a name, company or email column.");
+      if(!chosen.some(key=>["companyName","contactName","firstName","lastName","email",...(direct?["phone","instagram","facebook","x"]:[])].includes(key)))throw new Error(direct?"Map an email, phone or social handle column.":"Map at least a name, company or email column.");
       if(new Set(chosen).size!==chosen.length)throw new Error("Map each field once. Set any duplicate columns to Ignore.");
       const result=await request<Review>(direct?"leads":"file",{action:direct?(apply?"importLeads":"reviewLeads"):(apply?"import":"review"),configurationId:config?.id,
         tags:groupNames([...tagList,newTags]),
@@ -91,7 +91,7 @@ export function ImportProspects({config,groups,onClose,onSaved,initialGroup,lead
         <option value="">Choose tags</option>{leadTags?.filter(t=>!tagList.includes(t)).map(t=><option key={t}>{t}</option>)}</select></label>
         <label>New tags<input value={newTags} onChange={e=>setNewTags(e.target.value)} placeholder="Open house, Referrals"/></label></div>
       <div className="em-actions">{tagList.map(t=><button key={t} className="pg-tag" onClick={()=>setTags(tagList.filter(n=>n!==t))}>{t} ×</button>)}</div>
-      <p>Apply these tags to every accepted row. Map a Tags column for individual labels. New leads start Cold with 0 points. Existing leads keep their scores.</p>
+      <p>Apply these tags to every accepted row. Map a Tags column for individual labels. New leads start Cold with 0 points. Duplicate emails and social handles are rejected.</p>
       {config&&<><h3>Assign groups</h3>
       <div className="em-fields"><label>Existing group<select disabled={busy} value={existing} onChange={e=>select(e.target.value)}><option value="">None</option>{groups.map(g=><option key={g.id}>{g.name}</option>)}</select></label>
         <label>Additional or new groups<input value={newGroups} disabled={busy} onChange={e=>setNew(e.target.value)} placeholder="Partners, Webinar attendees"/></label></div>
@@ -100,8 +100,8 @@ export function ImportProspects({config,groups,onClose,onSaved,initialGroup,lead
       {direct&&<p>Imports never subscribe contacts or send email. Opt-outs are respected.</p>}
       <button className="crm-primary" disabled={busy} onClick={()=>processFile(false)}>{direct?"Review leads":"Review prospects"}</button>
     </>}</>:<>
-      <div className="pg-summary"><div><strong>{addCount}</strong> {direct?"New leads":"New prospects"}</div><div><strong>{matched}</strong> Existing matches</div><div><strong>{skipped}</strong> Skipped or combined</div></div>
-      <p>{file?.name} · {direct?"New leads get the Excel / CSV source tag.":review.available+" open slots for this import."} Existing matches keep their contact details. Memberships are added and any marked opt-outs take effect. Eligibility is rechecked on save.</p>
+      <div className="pg-summary"><div><strong>{addCount}</strong> {direct?"New leads":"New prospects"}</div><div><strong>{matched}</strong> Existing matches</div><div><strong>{skipped}</strong> Skipped or rejected</div></div>
+      <p>{file?.name} · {direct?"New leads get the Excel / CSV source tag.":review.available+" open slots for this import."} Duplicate emails and social handles are rejected, including repeats in this file. Rejected rows add no groups or tags. The CRM checks again on save.</p>
       {review.issues.length>0&&<details className="em-config" open><summary>Review {review.issues.length} file issues</summary>
         <div className="pg-issues">{review.issues.map((r,i)=><p key={i}>Row {r.line} · {r.reason}</p>)}</div></details>}
       <div className="em-table pg-map"><table><thead><tr><th>Row</th><th>{direct?"Lead":"Prospect"}</th><th>Email</th><th>{direct?"Tags":"Groups and tags"}</th><th>{direct?"Interest":"Fit"}</th><th>Result</th></tr></thead><tbody>
@@ -163,7 +163,7 @@ export function ProspectDirectory({config,busy,onContact,onConvert,onDiscover,on
     open(false);changeFilter("");find("");setError("");
     setNotice(review.created+" prospects added. "+review.assigned+" new group memberships. "+
       review.results.filter(x=>x.outcome==="Existing").length+" existing matches. "+
-      (review.issues.length+review.results.filter(x=>!["New","Existing"].includes(x.outcome)).length)+" skipped or combined.");
+      (review.issues.length+review.results.filter(x=>!["New","Existing"].includes(x.outcome)).length)+" skipped or rejected.");
     reload(n=>n+1);void onRefresh();
   }
   return <div className="em pg-directory">

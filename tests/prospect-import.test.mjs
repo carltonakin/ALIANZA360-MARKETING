@@ -43,7 +43,8 @@ test("the most restrictive consent wins on duplicates and membership never impli
   ]);
   assert.equal(issues.length,1);
   assert.equal(accepted.length,2);
-  assert.deepEqual(accepted[0].groups,["North","VIP"]);
+  assert.deepEqual(accepted[0].groups,["North"]);
+  assert.match(issues[0].reason,/Duplicate email address.*rejected/);
   assert.equal(accepted[0].optedOut,true);
   assert.equal(accepted[1].consentStatus,"");
   assert.throws(()=>groupNames("a".repeat(81)),/80/);
@@ -96,4 +97,20 @@ test("enabled landing video and social buttons survive template save and renderi
  assert.ok(contentIssue({...saved,facebookUrl:"javascript:invalid"}));
  page.blocks[1].enabled=false;
  assert.equal(landingEmail(page,"https://crm.example.org").videoUrl,"");
+});
+
+test("same-file identity clashes reject the later row and cannot add tags or groups",()=>{
+ const batch=prepareRows([
+   {line:2,companyName:"Example",email:"lead@example.com",instagram:"@Shop",facebook:"Page",x:"news",tags:"First"},
+   {line:3,email:"LEAD@example.com",tags:"Ignored"},
+   {line:4,email:"a@example.org",instagram:"https://www.instagram.com/SHOP/?igsh=x",groups:"Ignored"},
+   {line:5,email:"b@example.org",facebook:"https://m.facebook.com/page/"},
+   {line:6,email:"c@example.org",x:"twitter.com/News/status/123"},
+   {line:7,email:"d@example.org",x:"@Shop"},
+ ],[],true);
+ assert.deepEqual(batch.accepted.map(r=>r.line),[2,7]);
+ assert.deepEqual(batch.accepted[0].tags,["First"]);
+ assert.deepEqual(batch.accepted[0].groups,[]);
+ assert.deepEqual(batch.issues.map(r=>r.line),[3,4,5,6]);
+ for(const issue of batch.issues)assert.match(issue.reason,/Duplicate .*row 2.*rejected/);
 });

@@ -1259,3 +1259,24 @@ test("split names, company and individual social profiles round-trip through the
   assert.equal(handle.status,201);assert.equal((await handle.json()).lead.name,"@shop2");
   assert.equal((await send("POST",{email:"bad address"})).status,400);
 });
+
+test("manual lead creation and editing reject duplicate email and social handles without changing either lead",async()=>{
+ const {app}=await createApp();
+ const send=(method,body)=>app.handle(serviceRequest("/leads",{method,headers:{"content-type":"application/json"},body:JSON.stringify(body)}));
+ const original={firstName:"Lead",lastName:"One",email:"one@example.org",instagram:"@Store",facebook:"my-page",x:"@shop"};
+ assert.equal((await send("POST",original)).status,201);
+ assert.equal((await send("POST",{firstName:"Other",email:"other@example.org",x:"@Store"})).status,201);
+ for(const field of [{email:" ONE@example.org "},{instagram:"https://www.instagram.com/store/?igsh=foo"},
+   {facebook:"https://fb.com/MY-PAGE"},{x:"https://twitter.com/SHOP/"}]){
+  for(const method of ["POST","PUT"]){
+   const response=await send(method,{...(method==="PUT"?{leadId:2}:{}),firstName:"Overwrite",...field});
+   assert.equal(response.status,409);
+   assert.match((await response.json()).error,/Duplicate/);
+  }
+ }
+ const leads=(await (await app.handle(serviceRequest("/leads"))).json()).leads;
+ assert.equal(leads.length,2);
+ assert.equal(leads.find(l=>l.id==="social:1").firstName,"Lead");
+ assert.equal(leads.find(l=>l.id==="social:2").email,"other@example.org");
+ assert.equal((await send("PUT",{leadId:1,...original,firstName:"Updated"})).status,200);
+});

@@ -14,6 +14,7 @@ import { LandingVideoPlayer } from "./components/LandingVideoPlayer";
 import { BrandLogo } from "./components/BrandLogo";
 import { WorkspaceHeader, viewKey } from "./components/Workspace";
 import { LeadWorkflow } from "./components/LeadWorkflow";
+import { useIdentityCheck } from "./components/IdentityCheck";
 import { Dashboard } from "./components/Dashboard";
 import { EmailMarketing } from "./components/EmailMarketing";
 import { LandingPageStudio } from "./components/LandingPageStudio";
@@ -1157,8 +1158,6 @@ export default function Home({ initialView: requested = "Overview" }: { initialV
       setModal("");
       setEditingLead(null);
       notify(editingLead ? "Lead updated successfully" : "Lead saved successfully");
-    } catch (error) {
-      notify(error instanceof Error ? error.message : "Could not save lead");
     } finally {
       setBusy(false);
     }
@@ -2897,16 +2896,24 @@ function LeadForm({
   const update = (field: keyof typeof values) => (value: string) => {
     setValues((current) => ({ ...current, [field]: value }));
   };
-  const submitLead = (event: FormEvent<HTMLFormElement>) => {
+  const {blocked,warning} = useIdentityCheck(values,lead?.id);
+  const [saveError,setSaveError] = useState("");
+  const submitLead = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    void save({ ...values, value: Number(values.value) || 0 });
+    if (busy || blocked) return;
+    setSaveError("");
+    try {
+      await save({ ...values, value: Number(values.value) || 0 });
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : "Could not save lead.");
+    }
   };
 
   const fallback = values.instagram.trim() || [values.firstName.trim(), values.lastName.trim()].filter(Boolean).join(" ") ||
     values.facebook.trim() || values.x.trim() || values.email.trim() || values.phone.trim();
   const identified = Boolean(fallback || values.company.trim());
   return (
-    <form onSubmit={submitLead}>
+    <form onSubmit={submitLead} onChange={()=>setSaveError("")}>
       <h2>{lead ? "Edit lead" : "Add a lead"}</h2>
       <p>Campaigns and follow-ups use the primary email. {lead ? "Manage additional contacts on the lead record." : "Save the lead first to add other contacts."}</p>
       <div className="form-grid">
@@ -2948,8 +2955,10 @@ function LeadForm({
           />
         </label>
       </div>
+      {warning}
+      {saveError && !blocked && <div className="lead-duplicate" role="alert">{saveError}</div>}
       {!identified && <small className="field-help">Enter a name, company, email, phone or social profile.</small>}
-      <button className="primary submit" disabled={busy || !identified}>
+      <button className="primary submit" disabled={busy || !identified || blocked}>
         {busy ? "Saving..." : lead ? "Update lead" : "Save lead"}
       </button>
     </form>

@@ -33,8 +33,8 @@ export async function importLeads(mail,body){
   try{batch=prepareRows(body.rows,tagNames(body.tags),true)}catch(e){fail(e.message)}
   const {issues}=batch;
   const rows=batch.accepted.flatMap(r=>{
-    if(!r.email&&!r.instagram&&String(r.phone||"").replace(/\D/g,"").length<7){
-      issues.push({line:r.line,reason:"Include an email, phone or Instagram handle for matching."});return [];
+    if(!r.email&&!r.instagram&&!r.facebook&&!r.x&&String(r.phone||"").replace(/\D/g,"").length<7){
+      issues.push({line:r.line,reason:"Include an email, phone or social handle for matching."});return [];
     }
     const {firstName,lastName}=leadProfile({...r,name:r.contactName,company:r.originalCompany});
     if(firstName.length>120||lastName.length>120){
@@ -49,7 +49,7 @@ export async function importLeads(mail,body){
   const byLine=new Map(rows.map(r=>[r.line,r]));
   const results=recordset.map(({line,outcome})=>{
     const r=byLine.get(line);
-    return {line,outcome,companyName:r.companyName||r.instagram||r.contactName||r.email||r.phone,contactName:r.contactName,email:r.email,groups:r.tags,optedOut:r.optedOut,fitScore:0};
+    return {line,outcome,companyName:r.companyName||r.instagram||r.contactName||r.facebook||r.x||r.email||r.phone,contactName:r.contactName,email:r.email,groups:r.tags,optedOut:r.optedOut,fitScore:0};
   });
   return {results,issues,created:results.filter(r=>r.outcome==="New").length,assigned:results.filter(r=>r.outcome==="Existing").length,available:1000};
 }

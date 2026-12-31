@@ -1,3 +1,4 @@
+import {identityKeys,identityValue,duplicateError} from "../lib/lead-identity.mjs";
 import {leadProfile} from "../lib/lead-profile.mjs";
 import {
   calculateHistoricalLeadScore,
@@ -719,6 +720,15 @@ export class InMemorySocialRepository {
         scoreReason: existingLead?.scoreReason || "",
       };
     }
+    if(lead){
+      const fields={...lead,[event.channel]:event.username||lead[event.channel]};
+      const matches=this.matchLeadIdentities(fields);
+      const identity=event.externalUserId||(event.username?"username:"+event.username.toLowerCase():null);
+      const known=event.leadId?"social:"+Number(event.leadId):this.socialAccounts.get(event.channel+":"+identity)?.leadId;
+      const matched=this.leads.get(matches.keys().next().value);
+      if(matches.size>1||(matched&&known&&matched.id!==known))throw duplicateError(matches.values().next().value);
+      if(matched&&!known)event={...event,leadId:Number(matched.id.split(":")[1])};
+    }
     this.events.set(eventKey, structuredClone(event));
     let leadCreated = false;
     let leadUpdated = false;
@@ -1358,17 +1368,26 @@ export class InMemorySocialRepository {
     };
   }
 
-  async createLead(input) {
-    const normalizedEmail = input.email?.toLowerCase();
-    const normalizedHandle = (value) => String(value || "").trim().replace(/^@+/, "").toLowerCase();
-    const matchingEntry = [...this.leads.entries()].find(([, lead]) =>
-      (normalizedEmail && lead.email?.toLowerCase() === normalizedEmail) ||
-      (input.phone && lead.phone === input.phone) ||
-      (input.facebook && normalizedHandle(lead.facebook) === normalizedHandle(input.facebook)) ||
-      (input.instagram && normalizedHandle(lead.instagram) === normalizedHandle(input.instagram)) ||
-      (input.x && normalizedHandle(lead.x) === normalizedHandle(input.x)));
-    const leadKey = matchingEntry?.[0] || normalizedEmail || `manual:${this.leads.size + 1}`;
-    const current = matchingEntry?.[1] || this.leads.get(leadKey);
+  matchLeadIdentities(input,excludeId=null) {
+    const candidates=new Map();
+    for(const identity of identityKeys(input)){
+      const channel=identity.split(":")[0];
+      for(const [key,lead] of this.leads){
+        if(lead.id===excludeId)continue;
+        const linked=channel!=="email"&&[...this.socialAccounts.values()].some(a=>a.leadId===lead.id&&a.platform===channel&&
+          identityValue(channel,a.username)===identityValue(channel,input[channel]));
+        if(linked||identityKeys({...lead,...leadProfile(lead)}).includes(identity))candidates.set(key,channel);
+      }
+    }
+    return candidates;
+  }
+
+  async createLead(input,{routine=false}={}) {
+    const matches=this.matchLeadIdentities(input);
+    if(matches.size&&(!routine||matches.size>1))throw duplicateError(matches.values().next().value);
+    const leadKey=matches.keys().next().value||input.email?.toLowerCase()||"manual:"+(this.leads.size+1);
+    const current=this.leads.get(leadKey);
+    if(current&&!routine)throw duplicateError("email");
     const changes = structuredClone(input);
     if(current&&input.provided){
       for(const key of ["firstName","lastName","company","phone","email","facebook","instagram","x","source","value"])
@@ -1395,6 +1414,8 @@ export class InMemorySocialRepository {
     const entry = [...this.leads.entries()].find(([, lead]) => lead.id === `social:${leadId}`);
     if (!entry) return null;
     const [key, current] = entry;
+    const matches=this.matchLeadIdentities(input,current.id);
+    if(matches.size)throw duplicateError(matches.values().next().value);
     const changes = structuredClone(input);
     if(current&&input.provided){
       for(const key of ["firstName","lastName","company","phone","email","facebook","instagram","x","source","value"])
@@ -2036,6 +2057,11 @@ export class InMemorySocialRepository {
   async upsertRoutineLead(input) {
     const key = `${input.routine}:${input.externalEventId}`;
     if (this.routineEvents.has(key)) return { ...this.routineEvents.get(key), duplicate: true };
+    const registration=(input.routine==="landing_page_registration"&&input.landingPageId)||
+      (input.routine==="webinar_registration"&&input.webinarId);
+    if(registration&&this.matchLeadIdentities(input).size){
+      throw Object.assign(new Error("This email address or social handle is already registered. Check your details or contact us."),{statusCode:409});
+    }
     const existingAccount = [
       ["facebook", input.facebook],
       ["instagram", input.instagram],
@@ -2055,7 +2081,7 @@ export class InMemorySocialRepository {
       x: input.x || existingLead?.x,
       source: input.source,
       value: 0,
-    });
+    },{routine:true});
     for (const [platform, username] of [["facebook", input.facebook], ["instagram", input.instagram], ["x", input.x]]) {
       if (!username) continue;
       const identity = `username:${String(username).toLowerCase()}`;
