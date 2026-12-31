@@ -81,7 +81,7 @@ const REPORTS: ReportDefinition[] = [
   {
     id: "lead-temperature",
     label: "Temperature Summary",
-    description: "Current distribution across the CRM's COLD, WARM, QUALIFIED, and HOT bands.",
+    description: "Current distribution across the CRM's Cold, Warm, Hot and Very Hot bands.",
     path: "leads/temperature",
     defaultSort: "temperature_asc",
     columns: [
@@ -350,7 +350,7 @@ export default function Reports() {
         </div>
         <div className="report-filters">
           <label><span>Search</span><input value={draftFilters.search} onChange={(event) => updateDraft("search", event.target.value)} placeholder="Lead, handle, or campaign" /></label>
-          <label><span>Temperature</span><select value={draftFilters.scoreBand} onChange={(event) => updateDraft("scoreBand", event.target.value)}><option value="">All bands</option><option>COLD</option><option>WARM</option><option>QUALIFIED</option><option>HOT</option></select></label>
+          <label><span>Temperature</span><select value={draftFilters.scoreBand} onChange={(event) => updateDraft("scoreBand", event.target.value)}><option value="">All bands</option><option>COLD</option><option>WARM</option><option>HOT</option><option>VERY_HOT</option></select></label>
           <label><span>Minimum score</span><input type="number" min="0" max="100" value={draftFilters.minScore} onChange={(event) => updateDraft("minScore", event.target.value)} /></label>
           <label><span>Maximum score</span><input type="number" min="0" max="100" value={draftFilters.maxScore} onChange={(event) => updateDraft("maxScore", event.target.value)} /></label>
           <label><span>Intent</span><input value={draftFilters.intent} onChange={(event) => updateDraft("intent", event.target.value)} placeholder="e.g. PRICING" /></label>

@@ -99,7 +99,7 @@ test("historical scoring rewards repeat intent and falls as interactions age", (
 
   assert.ok(repeated.score > first.score);
   assert.equal(repeated.qualified, true);
-  assert.equal(repeated.band, "QUALIFIED");
+  assert.equal(repeated.band, "HOT");
   assert.ok(aged.score < repeated.score);
   assert.match(repeated.reason, /across 2 inbound interactions/i);
 });

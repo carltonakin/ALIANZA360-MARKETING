@@ -1,3 +1,5 @@
+import {leadProfile} from "../lib/lead-profile.mjs";
+import { temperatureForScore } from "./intelligence.mjs";
 import { decryptChannelSecrets, publicChannelConfiguration } from "./channel-config.mjs";
 import { openSqlConnection } from "./sql-connection.mjs";
 import { resolvePersistedLandingPageMedia } from "../lib/landing-page-video.mjs";
@@ -41,11 +43,7 @@ function numericId(value) {
 }
 
 function scoreBand(value) {
-  const score = Math.max(0, Math.min(100, Number(value) || 0));
-  if (score >= 80) return "HOT";
-  if (score >= 60) return "QUALIFIED";
-  if (score >= 30) return "WARM";
-  return "COLD";
+  return temperatureForScore(value);
 }
 
 export function toSqlInteger(value) {
@@ -119,6 +117,9 @@ function mapLead(row) {
     ...timestampFields("lastResponseAt", row.LastResponseAt),
     lastResponseType: row.LastResponseType || null,
     lastResponseText: row.LastResponseText || "",
+    ...leadProfile({id:row.LeadId,name:row.Name,firstName:row.FirstName,lastName:row.LastName,company:row.Company,
+      email:row.Email,phone:row.Phone,source:row.SourceChannel,socialUsername:row.SocialUsername,
+      instagram:row.Instagram,facebook:row.Facebook,x:row.X}),
   };
 }
 
@@ -1792,6 +1793,10 @@ export class SqlServerRepository {
     const request = this.request();
     if (leadId !== undefined) request.input("LeadId", this.sql.BigInt, Number(leadId));
     request.input("Name", this.sql.NVarChar(255), input.name);
+    request.input("FirstName", this.sql.NVarChar(120), input.firstName||null);
+    request.input("LastName", this.sql.NVarChar(120), input.lastName||null);
+    request.input("Company", this.sql.NVarChar(255), input.company||null);
+    request.input("Provided", this.sql.NVarChar(this.sql.MAX), input.provided?JSON.stringify(input.provided):null);
     request.input("Email", this.sql.NVarChar(320), input.email);
     request.input("Phone", this.sql.NVarChar(80), input.phone);
     request.input("Facebook", this.sql.NVarChar(500), input.facebook);

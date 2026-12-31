@@ -7,7 +7,7 @@ import type { AuthUser } from "../auth/shared";
 type MenuItem = [string, string, CrmSymbol];
 const sales: MenuItem[] = [
   ["Overview","Dashboard","dashboard"], ["Leads","Leads","people"],
-  ["Funnel","Sales Pipeline","pipeline"], ["Reports","Reports","reports"],
+  ["Funnel","Sales Pipeline","pipeline"], ["Customers","Customers","people"], ["Reports","Reports","reports"],
 ];
 const marketing: MenuItem[] = [
   ["Campaigns","Social Campaigns","campaign"], ["Email Marketing","Email Marketing","mail"],
@@ -41,6 +41,16 @@ export function WorkspaceHeader<L extends {id:string|number;name:string;email:st
   leads:L[];campaigns:C[];openLead:(lead:L)=>void;openCampaign:(campaign:C)=>void;count:number|null;followUps:()=>void;waiting:number;
 }) {
   const [drawer,setDrawer] = useState(false);
+  const [updates,setUpdates] = useState(0);
+  useEffect(()=>{
+    if(!user)return;
+    const ctrl=new AbortController();
+    const check=()=>fetch("/api/lead-workflow?notices=1",{cache:"no-store",signal:ctrl.signal})
+      .then(r=>r.ok?r.json():null).then(d=>{if(d&&!ctrl.signal.aborted)setUpdates(d.notices)}).catch(()=>{});
+    void check();
+    const timer=setInterval(()=>{if(!document.hidden)void check()},60000);
+    return ()=>{ctrl.abort();clearInterval(timer)};
+  },[user,active]);
   const [expanded,setExpanded] = useState(()=>setup.some(([key])=>key===active));
   const [profile,setProfile] = useState(false);
   const [query,setQuery] = useState("");
@@ -63,7 +73,7 @@ export function WorkspaceHeader<L extends {id:string|number;name:string;email:st
     return ()=>document.removeEventListener("keydown",onKey);
   },[]);
   const link=([key,label,icon]:MenuItem)=><button key={key} title={label} aria-label={label} aria-current={active===key?"page":undefined} onClick={()=>go(key)}>
-    <Icon name={icon}/><span>{label}</span>{key==="Leads" && count!==null && <small>{count.toLocaleString()}</small>}
+    <Icon name={icon}/><span>{label}</span>{key==="Customers"&&updates>0&&<small aria-label="Unseen customer updates">{updates}</small>}{key==="Leads" && count!==null && <small>{count.toLocaleString()}</small>}
   </button>;
   const initials=user?.username.slice(0,2).toUpperCase() || "…";
   return <>

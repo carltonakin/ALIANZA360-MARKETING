@@ -5,7 +5,7 @@ import { contentIssue, emailBody, emailValid, httpsUrl } from "../lib/email-mark
 const fail=(message,statusCode=400)=>{throw Object.assign(new Error(message),{statusCode})};
 const text=(value,max)=>typeof value==="string"?value.trim().slice(0,max):"";
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const fields={imageUrl:2048,imageAlt:255,groupId:24,name:150,sender:100,reply:254,subject:180,preheader:160,headline:150,body:20000,cta:60,url:1600,color:7,address:350,stage:50,source:100,scheduled:40,delivery:10};
+const fields={tag:128,videoUrl:2048,instagramUrl:2048,facebookUrl:2048,youtubeUrl:2048,linkedinUrl:2048,xUrl:2048,tiktokUrl:2048,aiGuidance:1800,calendlyUrl:2000,androidUrl:2000,appleUrl:2000,helpSubject:180,helpBody:10000,imageUrl:2048,imageAlt:255,groupId:24,name:150,sender:100,reply:254,subject:180,preheader:160,headline:150,body:20000,cta:60,url:1600,color:7,address:350,stage:50,source:100,scheduled:40,delivery:10};
 function audienceGroup(id){
   if(id==null||id==="")return "";
   if(!["number","string"].includes(typeof id)||!/^\d+$/.test(String(id))||Number(id)<1||Number(id)>2147483647)fail("Choose an available prospect group.");
@@ -13,6 +13,8 @@ function audienceGroup(id){
 }
 export function cleanCampaign(input) {
   const item=Object.fromEntries(Object.entries(fields).map(([key,max])=>[key,text(input?.[key],max)]));
+  item.automate=input?.automate===true;
+  item.aiMode=["auto","review","off"].includes(input?.aiMode)?input.aiMode:"off";
   item.groupId=audienceGroup(input?.groupId);
   if(!item.name)fail("Name your campaign or template before saving.");
   return item;
@@ -34,6 +36,53 @@ const version=rows=>createHash("sha256").update(JSON.stringify(rows)).digest("he
 const preferenceSql=`
   UPDATE dbo.MarketingEmailPreferences WITH (UPDLOCK,HOLDLOCK) SET Subscribed=@subscribed,Evidence=@evidence,UpdatedAt=SYSUTCDATETIME() WHERE Email=@email;
   IF @@ROWCOUNT=0 INSERT dbo.MarketingEmailPreferences(Email,Subscribed,Evidence) VALUES(@email,@subscribed,@evidence);`;
+
+// The preview and the write both use the same stage, source, tag and search rules.
+const contactFilter = `(@q='' OR CHARINDEX(@q,a.email)>0 OR CHARINDEX(@q,a.name)>0)
+       AND (@source='' OR a.source=@source)
+       AND (@stage='' OR a.stage=@stage OR a.temperature=@stage)
+       AND (@tag='' OR EXISTS(SELECT 1 FROM dbo.CrmAllTags t WHERE t.LeadId=a.id AND t.Name=@tag))
+       AND (@groupId='' OR EXISTS(SELECT 1 FROM dbo.ProspectGroupMembers m JOIN dbo.AIAcquisitionProspects p
+        ON p.AIAcquisitionProspectId=m.ProspectId LEFT JOIN dbo.CrmProspectLink x ON x.ProspectId=m.ProspectId
+        WHERE m.GroupId=TRY_CONVERT(int,@groupId) AND (x.LeadId=a.id OR (x.LeadId IS NULL AND LOWER(LTRIM(RTRIM(p.Email)))=a.email))))`;
+// Materialize the audience before checking suppression history. Otherwise SQL Server
+// expands both directory views once per address on some filtered execution plans.
+const consentRows = `
+  SELECT a.id,a.email,a.permission INTO #consentRows
+  FROM dbo.CrmEmailContacts a WITH(HOLDLOCK)
+  WHERE ${contactFilter} OPTION(RECOMPILE);`;
+const canRecord = `a.id IS NOT NULL AND a.permission='No consent'
+  AND NOT EXISTS(SELECT 1 FROM dbo.CrmFlowEvents e WHERE e.Email=a.email AND e.Kind IN ('Opt-out','bounced','complained','suppressed'))
+  AND NOT EXISTS(SELECT 1 FROM dbo.Leads l WHERE LOWER(LTRIM(RTRIM(l.Email)))=a.email AND l.Status='DO_NOT_CONTACT')`;
+
+function consentScope(body){
+  const {scope}=body;
+  if(!["all","filtered"].includes(scope))fail("Choose all leads or the current filters.");
+  const filters={q:"",stage:"",source:"",tag:"",groupId:""};
+  for(const [key,limit] of Object.entries({q:150,stage:50,source:100,tag:128})){
+    const value=body[key]??"";
+    if(typeof value!=="string"||value.length>limit)fail("Check the selected audience filters.");
+    filters[key]=value.trim();
+  }
+  const filtered=Object.values(filters).some(Boolean);
+  if((scope==="filtered")!==filtered||body.groupId)fail("Refresh the opt-in preview for the selected scope.");
+  return filters;
+}
+
+export function consentPlan(rows,filters){
+  const targets=[],addresses=new Set();
+  let subscribed=0,excluded=0;
+  for(const row of rows){
+    if(row.permission==="Subscribed"){subscribed++;continue}
+    if(!row.id||row.permission!=="No consent"||!row.allowed||!emailValid(row.email)){excluded++;continue}
+    const email=row.email.toLowerCase();
+    addresses.add(email);
+    targets.push({id:String(row.id),email});
+  }
+  const summary={matched:rows.length,eligible:addresses.size,subscribed,excluded,
+    duplicates:targets.length-addresses.size,sample:[...addresses].slice(0,5),version:version([filters,targets])};
+  return {targets,summary};
+}
 
 export class EmailMarketingService {
   constructor(repository,env=process.env,adapter=new ResendEmailAdapter({env})){
@@ -60,46 +109,108 @@ export class EmailMarketingService {
     }
     return request.query(sql);
   }
-  async audience(item){
+  async matching(item,paged=false){
+    const stage=text(item.stage,50);
+    const params={q:text(item.q,150),stage,source:text(item.source,100),tag:text(item.tag,128),groupId:audienceGroup(item.groupId),
+      offset:Math.max(0,Math.min(Number.parseInt(item.page)||1,100000)-1)*50};
     const {recordset}=await this.query(`
-      SELECT Email email, COALESCE(NULLIF(FirstName,''),Name,'') firstName
-      FROM dbo.MarketingContactDirectory a WHERE Permission='Subscribed'
-      AND (@groupId='' OR EXISTS (
-        SELECT 1 FROM dbo.ProspectGroupMembers m JOIN dbo.AIAcquisitionProspects p ON p.AIAcquisitionProspectId=m.ProspectId
-        WHERE m.GroupId=TRY_CONVERT(int,@groupId) AND LOWER(LTRIM(RTRIM(p.Email)))=a.Email
-      ))
-      AND (@stage='' OR Status=@stage) AND (@source='' OR Source=@source) ORDER BY Email`,
-      {stage:text(item.stage,50),source:text(item.source,100),groupId:audienceGroup(item.groupId)});
-    return recordset.filter(r=>emailValid(r.email)).map(r=>({email:r.email,firstName:r.firstName.trim().split(/\s+/)[0]||"there"}));
+      SELECT a.id,a.name,a.email,a.stage,a.temperature,a.source,a.permission,a.firstName,COUNT(*) OVER() total,
+        (SELECT t.Name name FROM dbo.CrmAllTags t WHERE t.LeadId=a.id ORDER BY t.Name FOR JSON PATH) labels
+      FROM dbo.CrmEmailContacts a
+      WHERE ${contactFilter}
+      ORDER BY a.email,a.id `+(paged?"OFFSET @offset ROWS FETCH NEXT 50 ROWS ONLY":""),params);
+    return recordset.map(({labels,...r})=>({...r,permission:emailValid(r.email)?r.permission:"Invalid address",
+      tags:JSON.parse(labels||"[]").map(t=>t.name)}));
+  }
+  async audience(item,all){
+    const matches=all||await this.matching(item);
+    const unique=new Map();
+    for(const r of matches)if(r.permission==="Subscribed"&&r.id&&emailValid(r.email)&&!unique.has(r.email)){
+      const name=String(r.firstName||"").trim().split(/\s+/)[0];
+      unique.set(r.email,{email:r.email,firstName:!name||name.includes("@")?"there":name});
+    }
+    return [...unique.values()];
   }
   async list(){
-    const {recordsets:[templates,campaigns,sources,groups]}=await this.query(`
+    const {recordsets:[templates,campaigns,sources,groups,tags]}=await this.query(`
       SELECT TemplateId id,ContentJson content FROM dbo.MarketingEmailTemplates ORDER BY UpdatedAt DESC;
       SELECT c.CampaignId id,c.ClientId clientId,c.State state,c.ContentJson content,c.SendAt sendAt,c.UpdatedAt updated,
-        stats.* FROM dbo.MarketingEmailCampaigns c OUTER APPLY (
+        stats.*,workflow.* FROM dbo.MarketingEmailCampaigns c OUTER APPLY (
+          SELECT COUNT(DISTINCT CASE WHEN Converted=1 THEN Email END) conversions,
+           COUNT(CASE WHEN Kind='clicked' THEN 1 END) totalClicks,
+           COUNT(DISTINCT CASE WHEN Tag='Calendly clicked' THEN Email END) calendly,
+           COUNT(DISTINCT CASE WHEN Tag='Android clicked' THEN Email END) android,
+           COUNT(DISTINCT CASE WHEN Tag='Apple clicked' THEN Email END) apple,
+           COUNT(DISTINCT CASE WHEN IsHelp=1 AND Kind='opened' THEN Email END) helpOpens,
+           COUNT(DISTINCT CASE WHEN IsHelp=1 AND Kind='clicked' THEN Email END) helpClicks
+          FROM dbo.CrmFlowEvents WHERE CampaignId=c.CampaignId
+        ) workflow OUTER APPLY (
           SELECT COUNT(*) recipients, COUNT(ProviderId) accepted,COUNT(DeliveredAt) delivered,COUNT(OpenedAt) opened,
             COUNT(ClickedAt) clicked,COUNT(CASE WHEN State='Failed' THEN 1 END) failed,
             COUNT(CASE WHEN State='Skipped' THEN 1 END) skipped
           FROM dbo.MarketingEmailRecipients r WHERE r.CampaignId=c.CampaignId
         ) stats ORDER BY c.UpdatedAt DESC;
-      SELECT DISTINCT Source source FROM dbo.MarketingContactDirectory ORDER BY Source;
+      SELECT DISTINCT source FROM dbo.CrmEmailContacts ORDER BY source;
       SELECT g.GroupId id, g.GroupName name,c.AcquisitionName configuration, COUNT(m.ProspectId) members
       FROM dbo.ProspectGroups g JOIN dbo.AIAcquisitionConfigurations c ON c.AIAcquisitionConfigurationId=g.ConfigurationId
-      LEFT JOIN dbo.ProspectGroupMembers m ON m.GroupId=g.GroupId GROUP BY g.GroupId,g.GroupName,c.AcquisitionName ORDER BY g.GroupName;`);
+      LEFT JOIN dbo.ProspectGroupMembers m ON m.GroupId=g.GroupId GROUP BY g.GroupId,g.GroupName,c.AcquisitionName ORDER BY g.GroupName;
+      SELECT Name name FROM dbo.CrmTagOptions ORDER BY Name;`);
     const unpack=({content,...row})=>({...row,item:JSON.parse(content)});
-    return {groups,config:this.status,templates:templates.map(unpack),campaigns:campaigns.map(unpack),sources:sources.map(s=>s.source)};
+    return {groups,tags:(tags||[]).map(t=>t.name),config:this.status,templates:templates.map(unpack),campaigns:campaigns.map(unpack),sources:sources.map(s=>s.source)};
   }
-  async action(body){
+  async bulkConsent(body,user){
+    if(!user?.isActive||!user.username)fail("Sign in to record opt-ins.",401);
+    const filters=consentScope(body);
+    const apply=body.action==="recordOptIns";
+    const evidence=typeof body.evidence==="string"?body.evidence.trim():"";
+    if(apply&&(body.confirm!==true||!evidence||evidence.length>255))
+      fail("Confirm explicit permission and record when and how these contacts opted in.");
+    const {recordset:rows}=await this.query(`
+      ${consentRows}
+      SELECT a.id,a.email,a.permission,CASE WHEN ${canRecord} THEN 1 ELSE 0 END allowed
+      FROM #consentRows a ORDER BY a.email,a.id`,filters);
+    const {targets,summary}=consentPlan(rows,filters);
+    if(!apply)return summary;
+    if(!summary.eligible||body.version!==summary.version)fail("The audience changed. Refresh the opt-in preview before confirming.",409);
+    try{
+      const {recordset}=await this.query(`SET XACT_ABORT ON; SET NOCOUNT ON; BEGIN TRANSACTION;
+        ${consentRows}
+        DECLARE @selected TABLE(id bigint PRIMARY KEY,email nvarchar(320));
+        INSERT @selected(id,email)
+          SELECT a.id,a.email FROM OPENJSON(@targets) WITH(id bigint,email nvarchar(320)) t
+          JOIN #consentRows a ON a.id=t.id AND a.email=t.email
+          WHERE ${canRecord};
+        IF (SELECT COUNT(*) FROM @selected)<>@targetCount THROW 53701,'Audience changed.',1;
+        DECLARE @now datetime2(3)=SYSUTCDATETIME(), @changed int;
+        INSERT dbo.MarketingEmailPreferences(Email,Subscribed,Evidence,UpdatedAt)
+          SELECT DISTINCT s.email,1,@evidence,@now FROM @selected s
+          WHERE NOT EXISTS(SELECT 1 FROM dbo.MarketingEmailPreferences p WITH(UPDLOCK,HOLDLOCK) WHERE p.Email=s.email);
+        SET @changed=@@ROWCOUNT;
+        IF @changed<>@expected THROW 53701,'Permission changed.',1;
+        INSERT dbo.CrmFlowEvents(EventKey,LeadId,Channel,Kind,Detail,Evidence,Actor,Email,Happened)
+          SELECT CONCAT('opt-in:',@batch,':',id),id,'CRM','Marketing opt-in',@evidence,@audit,@actor,email,@now FROM @selected;
+        COMMIT;
+        SELECT @changed changed;`,{
+          ...filters,targets:JSON.stringify(targets),targetCount:targets.length,expected:summary.eligible,
+          actor:user.username,batch:randomUUID(),evidence,audit:JSON.stringify({scope:body.scope,filters})
+        });
+      return recordset[0];
+    }catch(error){
+      if([53701,2601,2627,1205].includes(error.number))fail("The audience changed. Refresh the opt-in preview before confirming.",409);
+      throw error;
+    }
+  }
+  async action(body,user=null){
     const action=body?.action;
+    if(["previewOptIns","recordOptIns"].includes(action))return this.bulkConsent(body,user);
     if(action==="audience"){
-      const rows=await this.audience(body);
-      return {count:rows.length,version:version(rows),sample:rows.slice(0,5)};
+      const all=await this.matching(body);
+      const rows=await this.audience(body,all);
+      return {matched:all.length,contacts:all.slice(0,8),count:rows.length,version:version(rows),sample:rows.slice(0,5)};
     }
     if(action==="contacts"){
-      const {recordset}=await this.query(`
-        SELECT TOP(50) Name name,Email email,Status stage,Permission permission FROM dbo.MarketingContactDirectory
-        WHERE @q='' OR CHARINDEX(@q,Email)>0 OR CHARINDEX(@q,Name)>0 ORDER BY Email`,{q:text(body.q,120)});
-      return {contacts:recordset};
+      const contacts=await this.matching(body,true);
+      return {contacts,total:contacts[0]?.total||0};
     }
     if(action==="permission"){
       const email=text(body.email,254).toLowerCase(), evidence=text(body.evidence,255);
@@ -179,17 +290,26 @@ export class EmailMarketingService {
     const result=await this.query(`SET XACT_ABORT ON; BEGIN TRANSACTION;
       DECLARE @email nvarchar(320);
       SELECT @email=Email FROM dbo.MarketingEmailRecipients WHERE Token=CONVERT(uniqueidentifier,@token);
+      IF @email IS NULL SELECT @email=Email FROM dbo.CrmHelpQueue WHERE Token=CONVERT(uniqueidentifier,@token);
+      IF @email IS NULL SELECT @email=Email FROM dbo.CrmEmailReplies WHERE Token=CONVERT(uniqueidentifier,@token);
       IF @email IS NOT NULL BEGIN ${preferenceSql} SELECT 1 ok; END COMMIT;`,
       {token,subscribed:false,evidence:"Email unsubscribe"});
     if(!result.recordset?.length)fail("Invalid unsubscribe link.",404);
   }
-  async send(item,recipient,key){
+  async send(item,recipient,key,thread=null){
     const unsubscribe=recipient.token?this.base+"/api/email-marketing/unsubscribe?token="+recipient.token:"";
     const message=emailBody(item,recipient.firstName,unsubscribe);
     if(!unsubscribe)message.subject="[Test] "+message.subject;
     const payload={...message,from:item.sender+" <"+this.sender+">",replyTo:item.reply,to:recipient.email,
       tags:[{name:"crm_source",value:unsubscribe?"email_marketing":"email_test"}],
       ...(unsubscribe?{headers:{"List-Unsubscribe":"<"+unsubscribe+">","List-Unsubscribe-Post":"List-Unsubscribe=One-Click"}}:{})};
+    if(thread){
+      payload.headers={...payload.headers,"Auto-Submitted":"auto-replied"};
+      if(/^<[^<>\s]+@[^<>\s]+>$/.test(thread.parent||"")){
+        payload.headers["In-Reply-To"]=thread.parent;
+        payload.headers.References=thread.parent;
+      }
+    }
     const result=await this.adapter.getClient().emails.send(payload,{idempotencyKey:"marketing-"+key,signal:AbortSignal.timeout(15000)});
     if(!result.data?.id)fail("Resend did not accept this message. Check the verified sender and sending limits.",422);
     return result.data.id;

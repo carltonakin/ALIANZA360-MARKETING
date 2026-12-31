@@ -145,11 +145,7 @@ export function temperatureForScore(score, thresholds = DEFAULT_TEMPERATURE_THRE
 }
 
 export function scoreBandForScore(score) {
-  const value = Math.max(0, Math.min(100, Math.round(Number(score) || 0)));
-  if (value >= 80) return "HOT";
-  if (value >= 60) return "QUALIFIED";
-  if (value >= 30) return "WARM";
-  return "COLD";
+  return temperatureForScore(score);
 }
 
 function interactionAgeDays(occurredAt, asOf) {
@@ -245,7 +241,7 @@ export function calculateHistoricalLeadScore({ lead = {}, interactions = [], asO
   return {
     score,
     band,
-    qualified: score >= 60,
+    qualified: band !== "COLD",
     intentScore,
     engagementScore,
     fitScore,

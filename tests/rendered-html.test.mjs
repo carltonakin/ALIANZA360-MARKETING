@@ -198,14 +198,13 @@ test("dashboard exposes social listener configuration and live diagnostics", asy
   assert.match(page, /item\.responseStatus/i);
   assert.match(page, /scoreReason/i);
   assert.match(page, /direction\.toLowerCase\(\)/i);
-  assert.match(page, /\{\(l\.intent \|\| "—"\)\.replaceAll\("_", " "\)\}/i);
-  assert.match(page, /\{l\.crmNotes \|\| "—"\}/i);
-  const leadHeader = page.match(/className="data-table lead-cols table-head">([\s\S]+?)<\/div>/i);
-  assert.ok(leadHeader, "The lead table header must remain inspectable.");
-  assert.deepEqual(
-    [...leadHeader[1].matchAll(/<span>([^<]+)<\/span>/g)].map((match) => match[1].trim()),
-    ["Contact", "Source", "Last Intent", "AI Response", "Stage"],
-  );
+  const directory = await readFile(path.join(projectRoot,"app","components","LeadWorkflow.tsx"),"utf8");
+  assert.match(directory,/Last intent and AI response/);
+  assert.match(directory,/row\.crmNotes/);
+  assert.match(directory,/row\.intent/);
+  assert.match(directory,/<th>Name<\/th><th>First source<\/th><th>Stage<\/th>/);
+  assert.match(directory,/Latest activity/);
+  assert.match(directory,/onDrop=/);
   assert.match(page, /Lead updated successfully/i);
   assert.match(page, /Save to SQL and schedule in Buffer/i);
   assert.match(page, /campaignSaveError/i);

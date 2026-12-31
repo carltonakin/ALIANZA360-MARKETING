@@ -1,3 +1,5 @@
+import {actionIssue,helpDefaults} from "../lib/lead-workflow.mjs";
+import {emailBody,emailValid} from "../lib/email-marketing.mjs";
 import { Resend } from "resend";
 
 const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
@@ -202,7 +204,7 @@ export function buildAcquisitionEmailPayload({ prospect, configuration, contactV
   const resolvedSubject = clean(subject, 500) ||
     interpolateSubject(settings.subjectTemplate || fallbackSubject, context) || fallbackSubject;
   const text = clean(message, 100_000);
-  return normalizePayload({
+  const payload=normalizePayload({
     from: settings.from,
     to: clean(contactValue, 320),
     subject: resolvedSubject,
@@ -211,6 +213,21 @@ export function buildAcquisitionEmailPayload({ prospect, configuration, contactV
     ...(settings.replyTo ? { replyTo: settings.replyTo } : {}),
     headers: { "X-CRM-Template-Version": "acquisition-v1" },
   }, contactValue);
+  if(enabled(env.ACQUISITION_HELP_LINKS_ENABLED)){
+    const sender=settings.from.split("<")[0].trim()||"Our team";
+    const workflow={...helpDefaults,automate:true,name:"AI acquisition",subject:payload.subject,body:text,
+      calendlyUrl:clean(env.CRM_CALENDLY_URL,2000),androidUrl:clean(env.CRM_ANDROID_URL,2000),appleUrl:clean(env.CRM_APPLE_URL,2000),
+      sender,address:clean(env.CRM_MAILING_ADDRESS,350),reply:settings.replyTo,color:"#6338d5",headline:"",cta:"",url:""};
+    const problem=actionIssue(workflow);
+    if(problem||!workflow.address||!emailValid(workflow.reply)||!/^https:\/\//.test(env.MARKETING_PUBLIC_URL||"")){
+      throw Object.assign(new Error(problem||"Configure the acquisition reply address, mailing address and public URL."),{statusCode:400});
+    }
+    const rendered=emailBody(workflow,prospect?.contactName?.split(/\s+/)[0]||"there");
+    payload.workflow=workflow;
+    payload.html=rendered.html.replace(" · Unsubscribe (preview)"," · Reply STOP to opt out.");
+    payload.text=rendered.text+"\n\nReply STOP to opt out.";
+  }
+  return payload;
 }
 
 export class ResendEmailAdapter {
@@ -460,6 +477,7 @@ export class AcquisitionEmailWorker {
   async handleWebhook(rawBody, headers, onMarketingEvent) {
     const event = this.adapter.verifyWebhook(rawBody, headers);
     const eventType = clean(event?.type, 64).toLowerCase();
+    if(eventType==="email.received"&&onMarketingEvent)return onMarketingEvent(event);
     if (!RESEND_EMAIL_EVENTS.has(eventType)) return { ignored: true, eventType };
     const tags = event?.data?.tags && typeof event.data.tags === "object" ? event.data.tags : {};
     if (tags[ACQUISITION_TAG_NAME] === "email_marketing" && onMarketingEvent) return onMarketingEvent(event);
@@ -487,6 +505,7 @@ export class AcquisitionEmailWorker {
         code: "RESEND_ATTEMPT_NOT_LINKED",
       });
     }
+    if(onMarketingEvent)await onMarketingEvent(event,true);
     return { ignored: false, eventType, duplicate: Boolean(result?.duplicate), attemptId: result?.attemptId || null };
   }
 

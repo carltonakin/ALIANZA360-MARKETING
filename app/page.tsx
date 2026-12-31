@@ -13,6 +13,7 @@ import { useRouter } from "next/navigation";
 import { LandingVideoPlayer } from "./components/LandingVideoPlayer";
 import { BrandLogo } from "./components/BrandLogo";
 import { WorkspaceHeader, viewKey } from "./components/Workspace";
+import { LeadWorkflow } from "./components/LeadWorkflow";
 import { Dashboard } from "./components/Dashboard";
 import { EmailMarketing } from "./components/EmailMarketing";
 import { LandingPageStudio } from "./components/LandingPageStudio";
@@ -596,12 +597,8 @@ export default function Home({ initialView: requested = "Overview" }: { initialV
     }
   };
 
-  const openLeadEditor = async (lead: Lead) => {
-    if (!(typeof lead.id === "string" && lead.id.startsWith("social:"))) {
-      setEditingLead(lead);
-      setModal("lead");
-      return;
-    }
+  const openLeadEditor = async (lead: Pick<Lead,"id">) => {
+    if(typeof lead.id!=="string")return;
     setBusy(true);
     try {
       const leadId = lead.id.slice("social:".length);
@@ -1170,57 +1167,6 @@ export default function Home({ initialView: requested = "Overview" }: { initialV
     }
   };
 
-  const changeStatus = async (type: string, id: number | string, status: string) => {
-    if (type === "campaign" && typeof id === "string" && id.startsWith("campaign:")) {
-      const response = await fetch("/api/social/content", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "campaign.mode", id, mode: status.toLowerCase() }),
-      });
-      const data = await response.json() as { error?: string; message?: string };
-      if (!response.ok) {
-        notify(data.error || data.message || "Campaign readiness validation failed");
-        await load();
-        return;
-      }
-      await load();
-      notify(`Campaign mode updated to ${status.toLowerCase()}`);
-      return;
-    }
-    if (typeof id === "string" && id.startsWith("social:")) {
-      const response = await fetch("/api/social/leads", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ leadId: Number(id.slice("social:".length)), status }),
-      });
-      if (!response.ok) {
-        notify("Social lead status could not be updated");
-        return;
-      }
-      await load();
-      notify(`Lead moved to ${status}`);
-      return;
-    }
-    if (typeof id === "number" && id < 0) {
-      setLeads((x) =>
-        x.map((l) => (l.id === id ? { ...l, status } : l))
-      );
-      notify(`Lead moved to ${status}`);
-      return;
-    }
-    await fetch("/api/data", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        action: `${type}.status`,
-        id,
-        status,
-      }),
-    });
-    await load();
-    notify(`Status updated to ${status}`);
-  };
-
   const refreshLead360 = async (leadId: number | string) => {
     const normalizedLeadId = String(leadId).replace(/^social:/, "");
     const response = await fetch(`/api/social/leads/${normalizedLeadId}`, { cache: "no-store" });
@@ -1264,20 +1210,9 @@ export default function Home({ initialView: requested = "Overview" }: { initialV
               open={(id,reply)=>void viewLead360({id},reply)} add={()=>{setEditingLead(null);setModal("lead")}}/>
           )}
           {emailOpen && <div hidden={active !== "Email Marketing"}><EmailMarketing pages={pages} visible={active === "Email Marketing"}/></div>}
-          {active === "Leads" && (
-            <Leads
-              leads={leads}
-              onAdd={() => {
-                setEditingLead(null);
-                setModal("lead");
-              }}
-              onEdit={(lead) => {
-                void openLeadEditor(lead);
-              }}
-              onView={viewLead360}
-              changeStatus={changeStatus}
-            />
-          )}
+          {["Leads","Funnel","Customers"].includes(active)&&<LeadWorkflow key={active} view={active} refresh={leads} navigate={navigate}
+            onAdd={()=>{setEditingLead(null);setModal("lead")}} onView={id=>void viewLead360({id})}
+            onEdit={id=>void openLeadEditor({id})} onChange={()=>void load()}/>}
           {active === "Campaigns" && (
             <Campaigns
               createWithAI={()=>setModal("ai")}
@@ -1300,7 +1235,7 @@ export default function Home({ initialView: requested = "Overview" }: { initialV
               busy={busy}
             />
           )}
-          {active === "Funnel" && <Funnel leads={leads} />}
+
           {active === "Landing Page Studio" && (
             <LandingPages
               rows={pages}
@@ -1416,85 +1351,6 @@ export default function Home({ initialView: requested = "Overview" }: { initialV
       {toast && <div className="toast">✓ {toast}</div>}
       {newLeadToast && <div className="toast new-lead-toast" role="status">{newLeadToast}<button type="button" aria-label="Dismiss new lead notification" onClick={() => { if (newLeadToastTimer.current !== null) window.clearTimeout(newLeadToastTimer.current); setNewLeadToast(""); }}>Close</button></div>}
     </main>
-  );
-}
-
-function Leads({
-  leads,
-  onAdd,
-  onEdit,
-  onView,
-  changeStatus,
-}: {
-  leads: Lead[];
-  onAdd: () => void;
-  onEdit: (lead: Lead) => void;
-  onView: (lead: Lead) => void;
-  changeStatus: (t: string, id: number | string, s: string) => void;
-}) {
-  const [q, setQ] = useState("");
-  const shown = leads.filter((l) =>
-    (l.name + l.email + l.source)
-      .toLowerCase()
-      .includes(q.toLowerCase())
-  );
-  return (
-    <>
-      <ModuleHead
-        title="Leads"
-        sub="Every lead, conversation and next step in one place"
-        action="+ Add lead"
-        click={onAdd}
-      />
-      <div className="toolbar">
-        <input
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Search name, email or source..."
-        />
-        <span>{shown.length} contacts</span>
-      </div>
-      <article className="panel data-panel">
-        <div className="data-table lead-cols table-head">
-          <span>Contact</span>
-          <span>Source</span>
-          <span>Last Intent</span>
-          <span>AI Response</span>
-          <span>Stage</span>
-        </div>
-        {shown.map((l) => (
-          <div className="data-table lead-cols" key={l.id}>
-            <span className="contact">
-              <i>{l.name.split(" ").map((x) => x[0]).join("")}</i>
-              <b>
-                {l.name}
-                <small>{l.email}</small>
-              </b>
-            </span>
-            <span className="lead-source-cell">
-              {l.source}
-              {typeof l.leadScore === "number" && <small>{l.leadTemperature || "COLD"} · {l.leadScore} pts</small>}
-            </span>
-            <span className="lead-intent-cell">{(l.intent || "—").replaceAll("_", " ")}</span>
-            <span className="lead-ai-response-cell" title={l.crmNotes || ""}>{l.crmNotes || "—"}</span>
-            <span className="lead-actions">
-              <select
-                value={l.status}
-                onChange={(e) => changeStatus("lead", l.id, e.target.value)}
-              >
-                <option>New</option>
-                <option>Engaged</option>
-                <option>Hot</option>
-                <option>Registered</option>
-                <option>Customer</option>
-              </select>
-              <button className="ghost" type="button" onClick={() => onView(l)}>360</button>
-              <button className="ghost" type="button" onClick={() => onEdit(l)}>Edit</button>
-            </span>
-          </div>
-        ))}
-      </article>
-    </>
   );
 }
 
@@ -1940,40 +1796,6 @@ function Lead360View({
         }) : <p>No CRM timeline activity has been recorded yet.</p>}
       </div>
     </section>
-  );
-}
-
-function Funnel({ leads }: { leads: Lead[] }) {
-  const stages = ["New", "Engaged", "Hot", "Registered", "Customer"];
-  return (
-    <>
-      <ModuleHead
-        title="Sales Pipeline"
-        sub="Move leads through the complete webinar conversion journey"
-      />
-      <div className="kanban">
-        {stages.map((s) => (
-          <section key={s}>
-            <header>
-              <span>{s}</span>
-              <b>{leads.filter((l) => l.status === s).length}</b>
-            </header>
-            {leads
-              .filter((l) => l.status === s)
-              .map((l) => (
-                <article key={l.id}>
-                  <strong>{l.name}</strong>
-                  <small>{l.source}</small>
-                  <p>${l.value.toLocaleString()}</p>
-                </article>
-              ))}
-            {!leads.some((l) => l.status === s) && (
-              <div className="empty-slot">No leads in this stage</div>
-            )}
-          </section>
-        ))}
-      </div>
-    </>
   );
 }
 

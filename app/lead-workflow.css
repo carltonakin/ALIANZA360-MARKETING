@@ -1,0 +1,31 @@
+.lf{min-width:0}.lf small{display:block;font-size:.8rem;line-height:1.55;color:var(--muted);font-weight:450;overflow-wrap:anywhere}
+.lf .lf-filter{justify-content:flex-start}.lf-filter input{flex:1;min-width:218px}.lf-filter select{max-width:230px}
+.lf-table{padding:8px 14px;min-width:0}.lf-table tbody tr{cursor:pointer}.lf-table tbody tr:hover{background:#f6f4ff}
+.lf .lf-table td,.lf .lf-table th{text-align:left;padding:16px 10px;vertical-align:middle;white-space:normal}
+.lf-table td button{background:none;text-align:left;padding:0;color:inherit}.lf .lf-table td:first-child{min-width:198px;max-width:290px}
+.lf .lf-table th{white-space:nowrap}.lf-summary{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-width:126px;max-width:310px;overflow-wrap:anywhere}
+.lf-person{align-items:center;display:flex;gap:10px;min-width:0;color:#19152e;font-size:1rem}.lf-person>span{min-width:0;overflow-wrap:anywhere}
+.lf-person i{display:grid;place-items:center;width:38px;height:38px;flex:none;background:#ede7ff;color:#5632b8;font-size:.8rem;font-weight:700;font-style:normal;border-radius:50%}
+.lf-table tr:nth-child(3n) i{color:#14735d;background:#ddf8ed}.lf-table tr:nth-child(3n + 1) i{color:#2054a4;background:#e2edff}
+.lf-tag{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:8px;background:var(--tint,#f0ecff);color:var(--tone,#5c38ac);font-weight:650;font-size:.82rem;white-space:nowrap}
+.lf-WARM{--tone:#855308;--tint:#fff3d2;--bar:#edaa27}.lf-HOT{--tone:#ac410c;--tint:#ffeadc;--bar:#f98337}.lf-VERY_HOT{--tone:#b31948;--tint:#ffe5ed;--bar:#f44376}
+.lf-Customer{--tone:#04745a;--tint:#d8f8ec}.lf-COLD,.lf-Lead{--tone:#215db2;--tint:#e6f0ff}
+.lf-lanes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.lf-lane{background:var(--tint);border-radius:16px;min-height:305px;padding:14px;display:flex;flex-direction:column;gap:14px;max-height:74vh;overflow:auto}
+.lf-lane h3{position:sticky;top:-14px;background:var(--tint);display:flex;justify-content:space-between;align-items:center;padding:10px 4px 15px;border-bottom:4px solid var(--bar);z-index:1}
+.lf-lane h3 small{color:var(--tone);font-weight:bold;font-size:1rem}.lf-lane article{background:white;border-radius:13px;padding:15px;box-shadow:0 2px 9px #2218470f;border:1px solid #15133916;display:grid;gap:9px;cursor:grab}
+.lf-lane article:hover{border-color:#8262eb}.lf-lane article p{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.lf-due{display:flex;gap:7px;align-items:center;border-top:1px solid #eceaf2;padding-top:10px;font-weight:600;font-size:.88rem;overflow-wrap:anywhere}
+.lf-guide,.lf-email{background:#eee9ff;color:#452c91;text-align:left;padding:16px 20px;border-radius:12px}.lf-guide strong{float:right}
+.lf .em-editor{align-items:start}.lf .lf-history{min-width:0}.lf-trail{display:grid;gap:20px;max-height:65vh;overflow:auto}
+.lf-trail article{border-left:3px solid #cfbfff;padding-left:14px;min-width:0}.lf-trail article p{white-space:pre-line;overflow-wrap:anywhere}
+.lf-decision,.em .lf-links{border-top:1px solid #dedbeb;padding-top:15px;display:grid;gap:14px}
+.lf .em-actions label{flex:1;min-width:170px}.lf .em-panel{overflow-wrap:anywhere}
+@media(max-width:950px){.lf-lanes{grid-template-columns:1fr}.lf-lane{min-height:130px}.lf-lane article{cursor:default}.lf .em-editor{grid-template-columns:1fr}.lf-guide strong{float:none}}
+
+.lf-segments{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:14px 0}
+.lf-segments select,.lf-tags input,.lf-tags select{width:100%;max-width:100%;min-width:0}
+.lf-tags{margin:14px 0}.lf-tags :is(input,select){max-width:200px}
+.lf-assistant{display:grid;gap:16px}.lf-reply blockquote,.lf-answer{white-space:pre-wrap;overflow-wrap:anywhere;padding:14px 18px;margin:12px 0;background:#f6f5fb;border-radius:10px}
+.lf-reply small{color:#68627b}.lf-answer{background:#eefaf6}.lf-reply a{color:#5831c7}
+.lf .lf-filter{flex-wrap:wrap}.lf .lf-filter select{max-width:220px}
+@media(max-width:780px){.lf-segments{grid-template-columns:minmax(0,1fr)}.lf .lf-filter select,.lf-tags :is(input,select){max-width:100%}}

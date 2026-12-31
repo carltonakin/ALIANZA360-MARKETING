@@ -1,3 +1,4 @@
+import {tagNames} from "./lead-tags.mjs";
 import { normalizeProspect } from "./acquisition.mjs";
 import { prepareRows, groupNames } from "../lib/prospect-import.mjs";
 
@@ -22,7 +23,7 @@ export class ProspectGroups {
     req.input("group",this.repo.sql.Int,group);
     req.input("term",this.repo.sql.NVarChar(150),(params.get("q")||"").trim().slice(0,150));
     req.input("offset",this.repo.sql.Int,(page-1)*50);
-    const {recordsets:[groups,[totals],results]}=await req.query(`
+    const {recordsets:[groups,[totals],results,tags]}=await req.query(`
       SELECT g.GroupId id,g.GroupName name,COUNT(m.ProspectId) members FROM dbo.ProspectGroups g
         LEFT JOIN dbo.ProspectGroupMembers m ON g.GroupId=m.GroupId
         WHERE g.ConfigurationId=@config GROUP BY g.GroupId,g.GroupName ORDER BY g.GroupName;
@@ -34,12 +35,14 @@ export class ProspectGroups {
       SELECT p.AIAcquisitionProspectId id,p.CompanyName companyName,p.ContactName contactName,p.Location location,
         p.Email email,p.Phone phone,p.Instagram instagram,p.Website website,p.Source source,p.FitScore fitScore,
         p.Status status,p.ConvertedLeadId convertedLeadId,p.MetadataJson metadata,
+        (SELECT LeadId FROM dbo.CrmProspectLink WHERE ProspectId=p.AIAcquisitionProspectId) linkedLeadId,
         (SELECT g.GroupId id,g.GroupName name FROM dbo.ProspectGroups g JOIN dbo.ProspectGroupMembers m ON g.GroupId=m.GroupId
           WHERE m.ProspectId=p.AIAcquisitionProspectId AND g.ConfigurationId=@config ORDER BY g.GroupName FOR JSON PATH) memberships
       FROM dbo.AIAcquisitionProspects p JOIN #matched f ON f.id=p.AIAcquisitionProspectId
         ORDER BY p.DiscoveredAt DESC,p.AIAcquisitionProspectId DESC OFFSET @offset ROWS FETCH NEXT 50 ROWS ONLY;
+      SELECT Name name FROM dbo.CrmTags ORDER BY Name;
       DROP TABLE #matched;`);
-    return {groups,total:totals.total,prospects:results.map(({metadata,memberships,...row})=>({
+    return {groups,tags:(tags||[]).map(t=>t.name),total:totals.total,prospects:results.map(({metadata,memberships,...row})=>({
       ...row,id:Number(row.id),metadata:JSON.parse(metadata||"{}"),groups:JSON.parse(memberships||"[]")
     }))};
   }
@@ -96,7 +99,7 @@ export class ProspectGroups {
     const {accepted,issues}=prepared;
     if(!accepted.length)return {issues,results:[],created:0,assigned:0,available:0};
     const rows=accepted.map(row=>({
-      ...normalizeProspect(row,{sourceCode:"CSV_IMPORT",configuration}),groups:row.groups,line:row.line
+      ...normalizeProspect(row,{sourceCode:"CSV_IMPORT",configuration}),groups:row.groups,tags:tagNames([...tagNames(body.tags),...row.tags]),line:row.line
     }));
     const csv=configuration.searchSources?.find(source=>source.sourceCode==="CSV_IMPORT"&&source.enabled)?.settings;
     const request=this.repo.request();
@@ -108,7 +111,7 @@ export class ProspectGroups {
     const {recordsets:[outcomes,[counts]]}=await request.execute("dbo.CrmProspectImport");
     const results=outcomes.map((outcome,index)=>({
       ...outcome,companyName:rows[index].companyName,email:rows[index].email,contactName:rows[index].contactName,
-      groups:rows[index].groups,optedOut:rows[index].optedOut
+      groups:[...rows[index].groups,...rows[index].tags],optedOut:rows[index].optedOut
     }));
     return {...counts,issues,results};
   }

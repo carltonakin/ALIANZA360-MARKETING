@@ -12,8 +12,8 @@ test("UTC chart buckets, conversion totals and stage counts use one cohort",()=>
   assert.deepEqual(d.current,[9,0,0,0,0,0,3]);
   assert.equal(d.previous[6],12);
   assert.equal(d.stages.Customer,3);
-  assert.equal(d.stages.New,9);
-  assert.equal(d.stages.Hot,0);
+  assert.equal(d.stages.Lead,9);
+  assert.equal(d.stages.Prospect,0);
   assert.equal(d.openValue,10);
 });
 test("email renderer escapes input, personalizes consistently, and rejects unsafe links",()=>{
@@ -72,4 +72,67 @@ test("invalid group filters cannot turn into an unrestricted campaign",async()=>
     assert.throws(()=>cleanCampaign({...item,groupId}),/group/);
     await assert.rejects(new EmailMarketingService({},{}).audience({groupId}),/group/);
   }
+});
+
+const staff={isActive:true,username:"Test staff"};
+const filterOptIn={action:"previewOptIns",scope:"filtered",source:"Landing Page",tag:"Webinar",q:"",stage:""};
+const eligible=(id,email="person"+id+"@example.invalid")=>({id,email,permission:"No consent",allowed:1});
+
+test("opt-in preview includes all pages, combining shared addresses and preserving exclusions",async()=>{
+  const service=new EmailMarketingService({},{});
+  const rows=Array.from({length:55},(_,i)=>eligible(i+1));
+  rows.push(eligible(56,rows[0].email),eligible(57,"invalid"),eligible(null,"unlinked@example.invalid"),
+    {...eligible(58),permission:"Unsubscribed"},{...eligible(59),permission:"Suppressed"},
+    {...eligible(60),permission:"Subscribed"},{...eligible(61),allowed:0});
+  service.query=async(sql,params)=>{
+    assert.equal(params.source,"Landing Page");
+    assert.equal(params.tag,"Webinar");
+    assert.doesNotMatch(sql,/OFFSET |INSERT dbo.MarketingEmailPreferences/);
+    return {recordset:rows};
+  };
+  const plan=await service.action(filterOptIn,staff);
+  assert.equal(plan.matched,62);
+  assert.equal(plan.eligible,55);
+  assert.equal(plan.duplicates,1);
+  assert.equal(plan.subscribed,1);
+  assert.equal(plan.excluded,5);
+  assert.equal(plan.sample.length,5);
+});
+
+test("bulk permission requires a signed-in user, an explicit scope, evidence and confirmation",async()=>{
+  const service=new EmailMarketingService({},{});
+  service.query=async()=>assert.fail("Invalid request reached storage.");
+  await assert.rejects(service.action(filterOptIn),e=>e.statusCode===401);
+  for(const scope of [{},{scope:"filtered"},{scope:"all",tag:"VIP"},{scope:"filtered",source:[]},{scope:"filtered",tag:"  "}]){
+    await assert.rejects(service.action({action:"previewOptIns",...scope},staff),e=>e.statusCode===400);
+  }
+  for(const input of [{confirm:true},{evidence:"Event"},{confirm:true,evidence:"  "},{confirm:true,evidence:"a".repeat(256)}]){
+    await assert.rejects(service.action({...filterOptIn,action:"recordOptIns",...input},staff),/explicit permission/);
+  }
+});
+
+test("bulk opt-in rejects stale selections and saves only the reviewed addresses with evidence",async()=>{
+  const service=new EmailMarketingService({},{});
+  let rows=[eligible(1),eligible(2)],writes=0;
+  service.query=async(sql,params)=>{
+    if(!params.targets)return {recordset:rows};
+    writes++;
+    assert.equal(params.actor,staff.username);
+    assert.equal(params.evidence,"Signed cards at open house");
+    assert.equal(params.expected,2);
+    assert.equal(JSON.parse(params.targets).length,2);
+    assert.match(sql,/INSERT dbo.CrmFlowEvents/);
+    assert.doesNotMatch(sql,/UPDATE dbo.MarketingEmailPreferences/);
+    return {recordset:[{changed:2}]};
+  };
+  const all={scope:"all",action:"previewOptIns"};
+  const plan=await service.action(all,staff);
+  const apply={...all,action:"recordOptIns",confirm:true,evidence:"Signed cards at open house",version:plan.version};
+  await assert.rejects(service.action({...apply,scope:"filtered",source:"Manual"},staff),e=>e.statusCode===409);
+  rows=[eligible(1),eligible(3)];
+  await assert.rejects(service.action(apply,staff),e=>e.statusCode===409);
+  assert.equal(writes,0);
+  rows=[eligible(1),eligible(2)];
+  assert.deepEqual(await service.action(apply,staff),{changed:2});
+  assert.equal(writes,1);
 });

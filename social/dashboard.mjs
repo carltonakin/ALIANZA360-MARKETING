@@ -1,13 +1,13 @@
 // Historical series are bucketed by UTC calendar day, independently of the server timezone.
 export function summarize(days, series, pipeline, messages, page, today) {
   const daily = Array(days*2).fill(0);
-  const stages = { New:0, Engaged:0, Hot:0, Registered:0, Customer:0 };
+  const stages = { Lead:0, Prospect:0, Customer:0 };
   for (const row of series) {
     const index = daily.length - 1 - row.age;
     if (index<0 || index>=daily.length) continue;
     daily[index] += Number(row.n);
     if(index>=days) {
-      const stage = Object.keys(stages).find(key=>key.toLowerCase()===String(row.stage).toLowerCase()) || "Other";
+      const stage = String(row.stage).toLowerCase()==="customer"?"Customer":/^(hot|engaged|prospect)$/i.test(row.stage)?"Prospect":"Lead";
       stages[stage]=(stages[stage]||0)+Number(row.n);
     }
   }
@@ -26,10 +26,9 @@ export async function dashboardSummary(repo, params, now=new Date()) {
   query.input("span",repo.sql.Int, days*2);
   query.input("skip",repo.sql.Int,(page-1)*10);
   const {recordsets:[series,[pipeline],messages]}=await query.query(`
-    SELECT DATEDIFF(day,CreatedAt,@today) age,
-      CASE WHEN ConvertedCustomer=1 THEN 'Customer' ELSE Status END stage, COUNT(*) n
-    FROM dbo.Leads WHERE CreatedAt>=DATEADD(day,1-@span,@today) AND CreatedAt<DATEADD(day,1,@today)
-    GROUP BY DATEDIFF(day,CreatedAt,@today),CASE WHEN ConvertedCustomer=1 THEN 'Customer' ELSE Status END;
+    SELECT DATEDIFF(day,created,@today) age,stage,COUNT(*) n FROM dbo.CrmLeadDirectory
+    WHERE created>=DATEADD(day,1-@span,@today) AND created<DATEADD(day,1,@today)
+    GROUP BY DATEDIFF(day,created,@today),stage;
 
     ;WITH ranked AS (
       SELECT si.LeadId,si.SocialPlatformId,si.SocialInteractionId,si.OccurredAt,si.Direction,si.InteractionType,
@@ -44,11 +43,11 @@ export async function dashboardSummary(repo, params, now=new Date()) {
     WHERE r.rn=1 AND r.Direction='INBOUND'
       AND NOT EXISTS (SELECT 1 FROM dbo.SocialInteractions sent WHERE sent.InReplyToInteractionId=r.SocialInteractionId AND sent.ResponseStatus IN ('PENDING','SENT') AND sent.Direction='OUTBOUND');
 
-    SELECT SUM(COALESCE(EstimatedValue,0)) openValue, COUNT(*) openCount,
+    SELECT SUM(COALESCE(amount,0)) openValue, COUNT(*) openCount,
       (SELECT COUNT(*) FROM dbo.Campaigns WHERE Mode='production') active,
       (SELECT COUNT(DISTINCT CampaignId) FROM dbo.CampaignPosts WHERE PostStatus IN ('SCHEDULED','QUEUED') AND IsActive=1) scheduled,
       (SELECT COUNT(*) FROM #waiting) waiting
-    FROM dbo.Leads WHERE COALESCE(ConvertedCustomer,0)=0 AND COALESCE(Status,'New') NOT IN ('Customer','Lost','Closed','Disqualified') AND NULLIF(LostReason,'') IS NULL;
+    FROM dbo.CrmLeadDirectory WHERE stage='Prospect' AND inactive=0;
 
     SELECT w.LeadId id, COALESCE(NULLIF(l.Name,''), NULLIF(l.DisplayName,''),'Lead') name,
       COALESCE(sp.Code,l.Source,'Social') source, w.OccurredAt received, w.InteractionType kind,

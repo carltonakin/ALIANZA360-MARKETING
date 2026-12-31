@@ -41,6 +41,9 @@ import {
 import { AIImageService, campaignMediaLibrary } from "./ai-campaign-media.mjs";
 import { AuthService } from "./auth.mjs";
 import { ProspectGroups } from "./prospect-groups.mjs";
+import { LeadWorkflow, calendlyEvent } from "./lead-workflow.mjs";
+import { emailValid } from "../lib/email-marketing.mjs";
+import { leadProfile } from "../lib/lead-profile.mjs";
 import { EmailMarketingService } from "./email-marketing.mjs";
 import { dashboardSummary } from "./dashboard.mjs";
 import { AcquisitionSearchService, ACQUISITION_SEARCH_PROVIDERS } from "./acquisition-search.mjs";
@@ -494,25 +497,20 @@ function normalizeLeadInput(body) {
     Object.prototype.hasOwnProperty.call(body, "intent");
   const crmNotesProvided = Object.prototype.hasOwnProperty.call(body, "crmnotes") ||
     Object.prototype.hasOwnProperty.call(body, "crmNotes");
-  const name = cleanLeadValue(
-    body.name,
-    255
-  );
-
-  const email = cleanLeadValue(
-    body.email,
-    320
-  );
-
-  if (!name || !email) {
-    const error = new Error(
-      "Lead name and email are required."
-    );
-
-    error.statusCode = 400;
-
-    throw error;
-  }
+  const email=cleanLeadValue(body.email,254)?.toLowerCase()||null;
+  if(email&&!emailValid(email))throw Object.assign(new Error("Enter a valid primary email address."),{statusCode:400});
+  const legacyName=cleanLeadValue(body.name,255);
+  const company=cleanLeadValue(body.company,255);
+  const firstName=cleanLeadValue(body.firstName,120),lastName=cleanLeadValue(body.lastName,120);
+  const source=cleanLeadValue(body.source,100)||"Manual";
+  const phone=cleanLeadValue(body.phone,80);
+  const profile=leadProfile({firstName,lastName,company,email,phone,source,
+    name:legacyName,instagram:cleanLeadValue(body.instagram,500),facebook:cleanLeadValue(body.facebook,500),
+    x:cleanLeadValue(body.x,500),socialUsername:cleanLeadValue(body.social,500)});
+  if(!profile.name)throw Object.assign(new Error("Enter a lead name, company, email, phone or social profile."),{statusCode:400});
+  const provided=Object.keys(body);
+  if(legacyName)provided.push("firstName","lastName");
+  for(const field of ["instagram","facebook","x"])if(profile[field]&&!provided.includes(field))provided.push(field);
 
   const value = Number(
     body.value || 0
@@ -532,34 +530,8 @@ function normalizeLeadInput(body) {
   }
 
   return {
-    name,
-    email,
-
-    phone: cleanLeadValue(
-      body.phone,
-      80
-    ),
-
-    facebook: cleanLeadValue(
-      body.facebook,
-      500
-    ),
-
-    instagram: cleanLeadValue(
-      body.instagram,
-      500
-    ),
-
-    x: cleanLeadValue(
-      body.x,
-      500
-    ),
-
-    source:
-      cleanLeadValue(
-        body.source,
-        100
-      ) || "Manual",
+    name:profile.name.slice(0,255),firstName:cleanLeadValue(profile.firstName,120),lastName:cleanLeadValue(profile.lastName,120),
+    company,email,phone,source,provided,instagram:profile.instagram||null,facebook:profile.facebook||null,x:profile.x||null,
 
     lastIntent: cleanLeadValue(
       body.lastIntent ?? body.intent,
@@ -2035,6 +2007,7 @@ export async function createSocialListenerApp({
 
   const prospectGroups = new ProspectGroups(activeRepository, activeAcquisitionService);
   const marketing = new EmailMarketingService(activeRepository, env);
+  const workflow = new LeadWorkflow(marketing,env,activeAiProviderService);
   const acquisitionSearch = new AcquisitionSearchService({ repository: activeRepository, encryptionKey: aiEncryptionKey, env, fetchImpl });
 
   async function refreshConfiguredAdapters() {
@@ -2393,7 +2366,7 @@ export async function createSocialListenerApp({
           id: request.headers.get("svix-id"),
           timestamp: request.headers.get("svix-timestamp"),
           signature: request.headers.get("svix-signature"),
-        }, event => marketing.event(event));
+        }, (event,acquisition) => workflow.emailEvent(event,request.headers.get("svix-id"),acquisition));
         return json({ ok: true, ...result });
       } catch (error) {
         return json({ ok: false, error: safeMessage(error) }, Number.isInteger(error?.statusCode) ? error.statusCode : 400);
@@ -2800,13 +2773,32 @@ export async function createSocialListenerApp({
       |--------------------------------------------------------------------------
       */
 
+      if(url.pathname==="/webhooks/calendly" && request.method==="POST"){
+        const event=calendlyEvent(await request.text(),request.headers.get("calendly-webhook-signature"),env.CALENDLY_WEBHOOK_SIGNING_KEY);
+        if(event)await workflow.record(event);
+        return json({ok:true});
+      }
+      if(url.pathname==="/lead-workflow"){
+        const user=await activeAuthService.authenticate(sessionToken);
+        if(!user?.isActive)return json({error:"Sign in required."},401);
+        if(request.method==="POST")return json(await workflow.edit(await readJson(request),user));
+        if(url.searchParams.has("notices"))return json(await workflow.notices(user));
+        const lead=url.searchParams.get("id");
+        if(lead)return json(await workflow.history(lead,user));
+        await workflow.sync();
+        return json(await workflow.directory(url.searchParams,user));
+      }
       if (url.pathname === "/email-marketing/unsubscribe" && request.method === "POST") {
         await marketing.unsubscribe((await readJson(request))?.token);
         return json({ok:true});
       }
       if (url.pathname === "/email-marketing" && ["GET","POST"].includes(request.method)) {
         try {
-          return json(request.method === "GET" ? await marketing.list() : await marketing.action(await readJson(request)));
+          if(request.method==="GET")return json(await marketing.list());
+          const body=await readJson(request);
+          const user=["previewOptIns","recordOptIns"].includes(body?.action)
+            ? await activeAuthService?.authenticate(sessionToken) : null;
+          return json(await marketing.action(body,user));
         } catch(error) {
           if(error?.number===208)return json({error:"Email marketing needs SQL migration 032. Contact your administrator."},503);
           throw error;
@@ -2923,7 +2915,7 @@ export async function createSocialListenerApp({
       }
 
       if (url.pathname === "/acquisition/prospects/groups") {
-        if (request.method === "GET") return json(await prospectGroups.list(url.searchParams));
+        if (request.method === "GET") {await workflow.sync();return json(await prospectGroups.list(url.searchParams))}
         if (request.method === "POST") return json(await prospectGroups.manage(await readJson(request)));
       }
       if (request.method === "POST" && url.pathname === "/acquisition/prospects/file") {
@@ -3225,8 +3217,8 @@ export async function createSocialListenerApp({
           ![
             "COLD",
             "WARM",
-            "QUALIFIED",
             "HOT",
+            "VERY_HOT",
           ].includes(
             scoreBand
           )
@@ -3234,7 +3226,7 @@ export async function createSocialListenerApp({
           return json(
             {
               error:
-                "Score band must be COLD, WARM, QUALIFIED, or HOT.",
+                "Score band must be COLD, WARM, HOT, or VERY_HOT.",
             },
             400
           );
@@ -4891,8 +4883,9 @@ export async function createSocialListenerApp({
     authService:
       activeAuthService,
 
-    marketing,
+    marketing,workflow,
     close: async () => {
+      workflow.stop();
       marketing.stop();
       activeAcquisitionEmailWorker.stop?.();
       if (ownsRepository) await activeRepository.close();
@@ -4971,6 +4964,7 @@ async function start() {
 
   socialListenerApp.acquisitionEmailWorker.start();
   socialListenerApp.marketing.start();
+  socialListenerApp.workflow.start();
 
   registerCampaignMediaExpressRoutes(app, {
     env: process.env,

@@ -266,7 +266,7 @@ test("normalized interaction API reuses leads, deduplicates history, scores it, 
   assert.equal(firstResponse.status, 201);
   assert.equal(first.leadCreated, true);
   assert.equal(first.interactionInserted, true);
-  assert.equal(first.band, "WARM");
+  assert.equal(first.band, "HOT");
 
   const secondPayload = {
     ...identity,
@@ -286,7 +286,7 @@ test("normalized interaction API reuses leads, deduplicates history, scores it, 
   assert.equal(second.leadUpdated, true);
   assert.equal(second.interactionInserted, true);
   assert.equal(second.qualified, true);
-  assert.equal(second.band, "QUALIFIED");
+  assert.equal(second.band, "HOT");
   assert.ok(second.score > first.score);
   assert.equal(repository.leads.size, 1);
 
@@ -334,7 +334,7 @@ test("normalized interaction API reuses leads, deduplicates history, scores it, 
   const rescored = await rescoreResponse.json();
   assert.equal(rescoreResponse.status, 200);
   assert.equal(rescored.score, second.score);
-  assert.equal(rescored.band, "QUALIFIED");
+  assert.equal(rescored.band, "HOT");
 });
 
 test("authenticated CRM replies stay pending until n8n confirms Instagram delivery", async () => {
@@ -1231,7 +1231,9 @@ test("CRM report endpoints validate filters and pass normalized pagination to th
   assert.equal(invalidRange.status, 400);
   assert.match((await invalidRange.json()).error, /Minimum score/i);
 
-  const invalidBand = await app.handle(serviceRequest("/reports/leads/temperature?scoreBand=VERY_HOT"));
+  const veryHot = await app.handle(serviceRequest("/reports/leads/temperature?scoreBand=VERY_HOT"));
+  assert.equal(veryHot.status,200);
+  const invalidBand = await app.handle(serviceRequest("/reports/leads/temperature?scoreBand=UNKNOWN"));
   assert.equal(invalidBand.status, 400);
-  assert.match((await invalidBand.json()).error, /COLD, WARM, QUALIFIED, or HOT/i);
+  assert.match((await invalidBand.json()).error, /COLD, WARM, HOT, or VERY_HOT/i);
 });

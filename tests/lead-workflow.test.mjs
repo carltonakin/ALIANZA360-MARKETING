@@ -1,0 +1,172 @@
+import {assessReply,replyPrompt} from "../social/email-assistant.mjs";
+import {tagNames} from "../social/lead-tags.mjs";
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createHmac} from "node:crypto";
+import {actionIssue,clickedAction,interpretReply,suspectedScan,helpDefaults,helpMessage,temperatures} from "../lib/lead-workflow.mjs";
+import {calendlyEvent,LeadWorkflow} from "../social/lead-workflow.mjs";
+import {emailBody,contentIssue} from "../lib/email-marketing.mjs";
+import {cleanCampaign,EmailMarketingService} from "../social/email-marketing.mjs";
+import {buildAcquisitionEmailPayload} from "../social/acquisition-email.mjs";
+import {scoreBandForScore} from "../social/intelligence.mjs";
+
+const item=cleanCampaign({...helpDefaults,subject:"Invitation",name:"Example",body:"Hello {{firstName}}",sender:"Test & Co",color:"#123456",
+ automate:true,calendlyUrl:"https://calendly.com/team/call",appleUrl:"https://apps.apple.com/us/app/id1234",androidUrl:"https://play.google.com/store/apps/details?id=company.app"});
+test("default temperature boundaries qualify at Warm and include Very Hot",()=>{
+ assert.deepEqual([19,20,50,80].map(scoreBandForScore),temperatures);
+});
+test("only the three frozen HTTPS destinations count on original and help messages",()=>{
+ assert.equal(contentIssue(item),"");
+ for(const msg of [item,helpMessage(item)]){
+   const {html,text}=emailBody(msg,"","https://crm.example.invalid/unsub");
+   for(const [field,tag] of [["calendlyUrl","Calendly clicked"],["appleUrl","Apple clicked"],["androidUrl","Android clicked"]]){
+     assert.equal(clickedAction(msg,item[field]),tag);
+     assert.ok(html.includes(item[field])&&text.includes(item[field]));
+     assert.equal(clickedAction(msg,item[field]+"/different"),null);
+   }
+   assert.equal(clickedAction(msg,"https://crm.example.invalid/unsub"),null);
+   assert.doesNotMatch(html,/{{/);
+ }
+ assert.equal(clickedAction({...item,automate:false},item.appleUrl),null);
+ assert.match(emailBody(helpMessage(item),"").text,/Hi there/);
+ for(const url of ["https://calendly.com.invalid/form","http://calendly.com/user","https://calendly.com/",""]){
+   assert.ok(actionIssue({...item,calendlyUrl:url}));
+ }
+ assert.ok(actionIssue({...item,helpSubject:"{{missing}}"}));
+ assert.ok(actionIssue({...item,url:"https://company.test/{{firstName}}"}));
+ assert.ok(suspectedScan({click:{userAgent:"Mail preview scanner"}}));
+});
+test("clear commitments and contextual replies convert, questions and refusals do not",()=>{
+ const ask="Can you attend the interview on Friday at 2 PM?";
+ for(const text of ["Yes","Yes, I’ll be there Friday at 2 PM.","I will attend the interview."]){
+  assert.equal(interpretReply(text,ask).reason,"Interview accepted");
+ }
+ assert.equal(interpretReply("Yes, I'll download the app today. Please send me the link.").reason,"App download agreed");
+ for(const text of ["I will try to attend the interview.","I can ask someone to attend the interview.","I will see whether I can attend the interview.","Maybe next week","I can’t attend the interview.","No, I will not download the app","Can I attend the interview?","Yes","I'll be there","I read your email","Thanks\n> I will attend the interview"]){
+   assert.equal(interpretReply(text).reason,undefined);
+ }
+ assert.equal(interpretReply("I have read your email").read,true);
+ assert.equal(interpretReply("I want to unsubscribe").optOut,true);
+ assert.equal(interpretReply("Can you tell me more about the interview?").signal,1);
+ assert.equal(interpretReply("What times are available?").signal,2);
+ assert.equal(interpretReply("Send the booking link").signal,3);
+});
+test("Calendly authenticates the raw payload, distinguishes a booking from a click, rejects stale requests",()=>{
+ const now=Date.now(),t=Math.floor(now/1000),secret="local-test";
+ const data=JSON.stringify({event:"invitee.created",payload:{uri:"urn:booking",email:"user@example.invalid",timezone:"America/New_York",scheduled_event:{start_time:"2027-01-01T17:00:00Z"}}});
+ const sig="t="+t+",v1="+createHmac("sha256",secret).update(t+"."+data).digest("hex");
+ const event=calendlyEvent(data,sig,secret,now);
+ assert.equal(event.bookingStatus,"Booked");assert.equal(event.appointment,"2027-01-01T17:00:00.000Z");
+ assert.throws(()=>calendlyEvent(data+" ",sig,secret,now),/signature/);
+ assert.throws(()=>calendlyEvent(data,sig,secret,now+400000),/timestamp/);
+});
+test("acquisition messages freeze the configured actions and default to no extra links",()=>{
+ const env={RESEND_FROM_EMAIL:"Team <test@example.invalid>",RESEND_REPLY_TO:"reply@example.invalid",CRM_CALENDLY_URL:item.calendlyUrl,CRM_ANDROID_URL:item.androidUrl,CRM_APPLE_URL:item.appleUrl,CRM_MAILING_ADDRESS:"QA address",MARKETING_PUBLIC_URL:"https://crm.example.invalid"};
+ const input={env,contactValue:"user@example.invalid",message:"Hello"};
+ assert.equal(buildAcquisitionEmailPayload(input).workflow,undefined);
+ env.ACQUISITION_HELP_LINKS_ENABLED="true";
+ const p=buildAcquisitionEmailPayload(input);
+ assert.equal(p.workflow.appleUrl,item.appleUrl);
+ assert.ok(p.html.includes(item.androidUrl));assert.doesNotMatch(p.html,/Unsubscribe \(preview\)/);
+});
+test("verified inbound email uses the new reply and ignores vacation messages",async()=>{
+ const email={from:"Jordan <test@example.invalid>",text:"I read your email.\n\nOn Monday someone wrote:\n> I will attend the interview."};
+ const workflow=new LeadWorkflow({query:async()=>({recordset:[]}),adapter:{getClient:()=>({emails:{receiving:{get:async()=>({data:email})}}})}});
+ workflow.record=async data=>data;
+ const event={data:{email_id:"fixture"}};
+ assert.equal((await workflow.incoming(event)).kind,"Read confirmed");
+ email.headers={"Auto-Submitted":"auto-replied"};
+ assert.equal((await workflow.incoming(event)).ignored,true);
+});
+
+test("only eligible original opens can supply a help message to the queue",async()=>{
+ const row={email:"tester@example.invalid",firstName:"Taylor",campaign:12,isHelp:0,content:JSON.stringify(item)};
+ let marketingEvents=0;
+ const flow=new LeadWorkflow({
+   query:async()=>({recordset:[row]}),
+   event:async()=>{marketingEvents++},
+ });
+ flow.record=async data=>data;
+ const event=(type,extra={})=>({type:"email."+type,data:{email_id:"fixture",...extra}});
+ const first=await flow.emailEvent(event("opened"),"open-a");
+ assert.equal(first.help.subject,item.helpSubject);
+ assert.equal(first.help.appleUrl,item.appleUrl);
+ assert.equal(first.reason,null);
+ const scan=await flow.emailEvent(event("opened",{open:{userAgent:"Scanner"}}),"scanner");
+ assert.equal(scan.help,null);
+ assert.equal(scan.review,true);
+ row.isHelp=1;
+ const second=await flow.emailEvent(event("opened"),"open-b");
+ assert.equal(second.isHelp,true);
+ assert.equal(second.help,null);
+ const click=await flow.emailEvent(event("clicked",{click:{link:item.androidUrl}}),"click");
+ assert.equal(click.reason,"Android clicked");
+ assert.equal(click.help,null);
+ assert.equal(marketingEvents,2);
+ row.isHelp=0;
+ row.content=JSON.stringify({...item,automate:false});
+ assert.equal((await flow.emailEvent(event("opened"),"open-c")).help,null);
+});
+test("a revoked subscription stops a queued help email before provider delivery",async()=>{
+ let sent=0,outcome;
+ const flow=new LeadWorkflow({
+   status:{missing:[]},
+   query:async(sql,params)=>{
+     if(sql.includes("OUTPUT inserted.Email"))return {recordset:[{
+       email:"fixture@example.invalid",original:"outbound",attempts:1,started:new Date(),content:JSON.stringify(item),
+     }]};
+     if(sql.includes("MarketingContactDirectory"))return {recordset:[]};
+     outcome=params;
+     return {recordset:[]};
+   },
+   send:async()=>{sent++},
+ });
+ await flow.sendHelp();
+ assert.equal(sent,0);
+ assert.equal(outcome.state,"Skipped");
+ assert.equal(outcome.original,"outbound");
+});
+test("failed sender authentication is held for review and cannot confirm a read or stop outreach",async()=>{
+ const flow=new LeadWorkflow({query:async()=>({recordset:[]})});
+ flow.record=async data=>data;
+ const base={channel:"Email",email:"fixture@example.invalid",review:true,eventKey:"unverified"};
+ assert.equal((await flow.reply({...base,detail:"I read your email."})).kind,"Reply");
+ assert.equal((await flow.reply({...base,detail:"Unsubscribe"})).optOut,undefined);
+ assert.equal((await flow.reply({...base,detail:"I will attend the interview."})).review,true);
+});
+
+test("email answers distinguish interest from conversion, stop requests and sensitive questions",()=>{
+ const decision={decision:"reply",interest:"hot",message:"Choose a time with the interview button.",reason:"Scheduling"};
+ assert.equal(assessReply(decision,"What time can we talk?").rank,2);
+ assert.equal(assessReply(decision,"I have a billing complaint").state,"Review");
+ assert.equal(assessReply({...decision,message:"Try https://untrusted.invalid"},"More info?").state,"Review");
+ assert.equal(assessReply({...decision,decision:"opt_out"},"Please take me off this list").optOut,true);
+ assert.equal(assessReply({},"Unknown").state,"Review");
+ const prompt=replyPrompt({...item,aiGuidance:"Keep it short"},{companyName:"Sample Co",secret:"not-for-ai"},[
+  {incoming:"Is this available?",response:"We have appointments."}],"Email me at user@example.invalid","Sam");
+ assert.ok(prompt.includes("Sample Co")&&prompt.includes("Keep it short")&&prompt.includes("We have appointments"));
+ assert.doesNotMatch(prompt,/not-for-ai|user@example.invalid/);
+});
+test("AI reuses the configured default and refuses an ambiguous thread",async()=>{
+ const repo={getAiProviderConfigurations:async()=>[{id:1,enabled:true,hasSecret:true},{id:2,enabled:true,hasSecret:true,isDefault:true}]};
+ const flow=new LeadWorkflow({repo,query:async()=>({recordset:[{matched:null},{matched:null}]})});
+ assert.equal((await flow.assistant.provider()).id,2);
+ assert.equal(await flow.assistant.thread("test@example.invalid","<mail@fixture.invalid>","Re: Hi"),null);
+});
+test("only custom tags are writable, and repeated labels are combined",()=>{
+ assert.deepEqual(tagNames(["Partner","Invited","Partner"]),["Partner","Invited"]);
+ for(const tag of ["Customer","Source · Instagram","Apple clicked"])assert.throws(()=>tagNames(tag),/automatic/);
+});
+test("audience preview includes all matching addresses but only eligible unique addresses can be sent to",async()=>{
+ const service=new EmailMarketingService({},{});
+ service.matching=async()=>[
+   {id:1,email:"one@example.invalid",permission:"Subscribed",firstName:"Sam Taylor"},
+   {id:2,email:"one@example.invalid",permission:"Subscribed",firstName:"Sam"},
+   {id:3,email:"two@example.invalid",permission:"No consent"},
+   {id:4,email:"three@example.invalid",permission:"Suppressed"},
+   {id:null,email:"four@example.invalid",permission:"Subscribed"},
+ ];
+ const result=await service.action({action:"audience"});
+ assert.equal(result.count,1);assert.equal(result.matched,5);
+ assert.deepEqual(result.sample,[{email:"one@example.invalid",firstName:"Sam"}]);
+});

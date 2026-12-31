@@ -1,3 +1,4 @@
+import {leadProfile} from "../lib/lead-profile.mjs";
 import {
   calculateHistoricalLeadScore,
   DEFAULT_SCORING_RULES,
@@ -938,6 +939,7 @@ export class InMemorySocialRepository {
       facebook: lead.facebook || "",
       instagram: lead.instagram || "",
       x: lead.x || "",
+      ...leadProfile({...lead,source:lead.source||lead.sourceChannel}),
       source: lead.source || (lead.sourceChannel === "x"
         ? "X"
         : lead.sourceChannel
@@ -1368,6 +1370,11 @@ export class InMemorySocialRepository {
     const leadKey = matchingEntry?.[0] || normalizedEmail || `manual:${this.leads.size + 1}`;
     const current = matchingEntry?.[1] || this.leads.get(leadKey);
     const changes = structuredClone(input);
+    if(current&&input.provided){
+      for(const key of ["firstName","lastName","company","phone","email","facebook","instagram","x","source","value"])
+        if(!input.provided.includes(key))delete changes[key];
+    }
+    delete changes.provided;
     if (!input.lastIntentProvided) delete changes.lastIntent;
     if (!input.crmNotesProvided) delete changes.crmNotes;
     delete changes.lastIntentProvided;
@@ -1389,6 +1396,11 @@ export class InMemorySocialRepository {
     if (!entry) return null;
     const [key, current] = entry;
     const changes = structuredClone(input);
+    if(current&&input.provided){
+      for(const key of ["firstName","lastName","company","phone","email","facebook","instagram","x","source","value"])
+        if(!input.provided.includes(key))delete changes[key];
+    }
+    delete changes.provided;
     if (!input.lastIntentProvided) delete changes.lastIntent;
     if (!input.crmNotesProvided) delete changes.crmNotes;
     delete changes.lastIntentProvided;
@@ -1708,7 +1720,7 @@ export class InMemorySocialRepository {
         registrations: Number(page.registrations || 0),
         conversionRate: views.length ? Number((100 * Number(page.registrations || 0) / views.length).toFixed(2)) : 0,
         averageScore: leads.length ? Number((leads.reduce((sum, lead) => sum + Number(lead.leadScore || 0), 0) / leads.length).toFixed(2)) : 0,
-        cold: bandCount("COLD"), warm: bandCount("WARM"), qualified: bandCount("QUALIFIED"), hot: bandCount("HOT"),
+        cold: bandCount("COLD"), warm: bandCount("WARM"), qualified: bandCount("WARM")+bandCount("HOT")+bandCount("VERY_HOT"), hot: bandCount("HOT")+bandCount("VERY_HOT"),
         sources: aggregate("source", "Direct"),
         campaigns: aggregate("campaign", "Unattributed"),
       };

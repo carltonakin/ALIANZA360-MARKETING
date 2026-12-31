@@ -11,7 +11,7 @@ for(const type of ["xls","xlsx"]){
   test("imports a selected "+type+" worksheet and maps names, phones and groups",()=>{
     const workbook=utils.book_new();
     utils.book_append_sheet(workbook,utils.aoa_to_sheet([["Info"]]),"Read me");
-    utils.book_append_sheet(workbook,utils.aoa_to_sheet([["First Name","Last Name","Business email","Phone","Tags"],["Léa","Chan","TEST@EXAMPLE.COM","0012345678","North;VIP"]]),"Contacts");
+    utils.book_append_sheet(workbook,utils.aoa_to_sheet([["First Name","Last Name","Business email","Phone","Groups","Tags"],["Léa","Chan","TEST@EXAMPLE.COM","0012345678","North;VIP","Webinar;Travel"]]),"Contacts");
     const data=write(workbook,{type:"buffer",bookType:type});
     const sheet=readProspectFile(data,"import."+type,"Contacts");
     assert.equal(sheet.name,"Contacts");
@@ -23,6 +23,7 @@ for(const type of ["xls","xlsx"]){
     assert.equal(row.email,"test@example.com");
     assert.equal(row.phone,"0012345678");
     assert.deepEqual(row.groups,["January","VIP","North"]);
+    assert.deepEqual(row.tags,["Webinar","Travel"]);
   });
 }
 test("CSV keeps quoted commas, newlines and leading zeros and rejects invalid addresses",()=>{
@@ -74,4 +75,25 @@ test("a published landing page is copied as an editable, safe email, without int
   assert.doesNotMatch(html,/Hidden|<form|<video|<script/);
   assert.equal(landingEmail({...page,status:"draft"},"https://crm.example.org").url,"");
   assert.equal(page.blocks[0].config.body,"Welcome {{firstName}}");
+});
+
+test("enabled landing video and social buttons survive template save and rendering",()=>{
+ const videoUrl="https://www.youtube.com/watch?v=abcdefghijk";
+ const page={title:"Watch our story",status:"published",slug:"story",blocks:[
+  {id:"hero",type:"HERO",enabled:true,sortOrder:0,config:{headline:"Hello",body:"See our work"}},
+  {id:"clip",type:"VIDEO",enabled:true,sortOrder:1,config:{videoSourceType:"EXTERNAL_URL",videoUrl}},
+  {id:"social",type:"SOCIAL_HANDLES",enabled:true,sortOrder:2,config:{instagram:"https://www.instagram.com/fixture"}},
+ ]};
+ const design=landingEmail(page,"https://crm.example.org");
+ assert.equal(design.videoUrl,videoUrl);
+ const saved=cleanCampaign({...design,linkedinUrl:"https://www.linkedin.com/company/fixture"});
+ assert.equal(contentIssue(saved),"");
+ const rendered=emailBody(saved,"Alex");
+ for(const key of ["videoUrl","instagramUrl","linkedinUrl"]){
+  assert.ok(rendered.html.includes(saved[key])&&rendered.text.includes(saved[key]));
+ }
+ assert.match(rendered.html,/Watch video/);assert.doesNotMatch(rendered.html,/<script|<iframe/);
+ assert.ok(contentIssue({...saved,facebookUrl:"javascript:invalid"}));
+ page.blocks[1].enabled=false;
+ assert.equal(landingEmail(page,"https://crm.example.org").videoUrl,"");
 });

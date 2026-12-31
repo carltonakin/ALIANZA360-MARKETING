@@ -17,6 +17,7 @@ const PUBLIC_API_PATHS = new Set([
   "/api/landing-views",
   "/api/social/webhook/meta",
   "/api/acquisition/webhooks/resend",
+  "/api/webhooks/calendly",
 ]);
 
 function clean(value: string | undefined) {

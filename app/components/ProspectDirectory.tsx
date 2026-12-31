@@ -6,8 +6,8 @@ import { Icon } from "./CrmIcon";
 
 type Sheet = ReturnType<typeof readProspectFile>;
 type Group = {id:number;name:string;members:number};
-type Prospect = {id:number;companyName:string;contactName:string;email:string;phone:string;website:string;location:string;instagram:string;source:string;fitScore:number;status:string;convertedLeadId:string|null;groups:Group[];metadata?:{discoveries?:{source:string;sourceUrl:string}[]}};
-type Directory = {prospects:Prospect[];groups:Group[];total:number};
+type Prospect = {id:number;companyName:string;contactName:string;email:string;phone:string;website:string;location:string;instagram:string;source:string;fitScore:number;status:string;linkedLeadId:string|null;convertedLeadId:string|null;groups:Group[];metadata?:{discoveries?:{source:string;sourceUrl:string}[]}};
+type Directory = {tags?:string[];prospects:Prospect[];groups:Group[];total:number};
 type Review = {
   results:{line:number;outcome:string;companyName:string;contactName:string;email:string;groups:string[];fitScore:number;optedOut:boolean}[];
   issues:{line:number;reason:string}[];created:number;assigned:number;available:number;
@@ -18,16 +18,19 @@ function issue(error:unknown){return error instanceof Error?error.message:"Unabl
 async function request<T>(path:string,body?:object,signal?:AbortSignal):Promise<T>{
   const json=body?JSON.stringify(body):undefined;
   if(json&&new TextEncoder().encode(json).length>980000)throw new Error("Mapped data exceeds 980 KB. Ignore unused columns or split this file into smaller batches.");
-  const response=await fetch("/api/acquisition/prospects/"+path,{
+  const response=await fetch(path==="leads"?"/api/lead-workflow":"/api/acquisition/prospects/"+path,{
     cache:"no-store",signal,...(body?{method:"POST",headers:{"content-type":"application/json"},body:json}:{})
   });
   const result=await response.json().catch(()=>null);
   if(!response.ok||!result)throw new Error(result?.error||result?.message||"Unable to load prospect groups.");
   return result;
 }
-function ImportProspects({config,groups,onClose,onSaved,initialGroup}:{
-  config:Settings;groups:Group[];onClose:()=>void;onSaved:(result:Review)=>void;initialGroup:string
+export function ImportProspects({config,groups,onClose,onSaved,initialGroup,leadTags}:{
+  config?:Settings;groups:Group[];onClose:()=>void;onSaved:(result:Review)=>void;initialGroup:string;leadTags?:string[]
 }){
+  const direct=!config;
+  const [tagList,setTags]=useState<string[]>([]);
+  const [newTags,setNewTags]=useState("");
   const [file,setFile]=useState<File>();
   const [sheet,setSheet]=useState<Sheet>();
   const [mapping,setMapping]=useState<string[]>([]);
@@ -46,7 +49,7 @@ function ImportProspects({config,groups,onClose,onSaved,initialGroup}:{
       if(input.size>5242880)throw new Error("Choose a file up to 5 MB.");
       const {readProspectFile}=await import("../../lib/prospect-workbook.mjs");
       const selected=readProspectFile(await input.arrayBuffer(),input.name,tab);
-      setSheet(selected);setMapping(suggestMapping(selected.headers));
+      setSheet(selected);setMapping(suggestMapping(selected.headers).map((k:string)=>direct&&k==="groups"?"tags":k));
       setError(selected.warning);
     }catch(e){setError("Could not open the file. "+issue(e))}
     finally{setBusy(false)}
@@ -58,21 +61,22 @@ function ImportProspects({config,groups,onClose,onSaved,initialGroup}:{
       const chosen=mapping.filter(Boolean);
       if(!chosen.some(key=>["companyName","contactName","firstName","lastName","email"].includes(key)))throw new Error("Map at least a name, company or email column.");
       if(new Set(chosen).size!==chosen.length)throw new Error("Map each field once. Set any duplicate columns to Ignore.");
-      const result=await request<Review>("file",{action:apply?"import":"review",configurationId:config.id,
+      const result=await request<Review>(direct?"leads":"file",{action:direct?(apply?"importLeads":"reviewLeads"):(apply?"import":"review"),configurationId:config?.id,
+        tags:groupNames([...tagList,newTags]),
         rows:mapRows(sheet.rows,mapping),groups:groupNames([existing,newGroups])});
       if(apply)onSaved(result);else {show(result);panel.current?.scrollIntoView({block:"start"})}
     }catch(e){setError(issue(e))}
     finally{setBusy(false)}
   }
   return <section className="db-box em-panel pg-import" ref={panel}>
-    <div className="em-between"><div><h3>{review?"Review import":"Import prospects"}</h3>
-      <p>{config.acquisitionName} · {review?"Step 2 of 2":"Step 1 of 2"}</p></div>
+    <div className="em-between"><div><h3>{review?"Review import":direct?"Import leads":"Import prospects"}</h3>
+      <p>{config?.acquisitionName||"Leads"} · {review?"Step 2 of 2":"Step 1 of 2"}</p></div>
       <button disabled={busy} className="crm-secondary" onClick={onClose}>Cancel</button>
     </div>
     {!review?<><div className="pg-upload"><Icon name="page" size={30}/>
       <div><label>Choose Excel or CSV<input type="file" accept=".xlsx,.xls,.csv" disabled={busy} onChange={e=>{const f=e.currentTarget.files?.[0];if(f)void choose(f)}}/></label>
       <p>First row contains column names. Up to 1,000 records, 100 columns and 5 MB.</p></div>
-      <a className="em-link" download="prospect-import.csv" href={"data:text/csv;charset=utf-8,"+encodeURIComponent("\uFEFFCompany,First name,Last name,Email,Phone,Website,Industry,Location,Groups,Opted out\r\n")}>Download CSV template</a>
+      <a className="em-link" download="prospect-import.csv" href={"data:text/csv;charset=utf-8,"+encodeURIComponent("\uFEFFCompany,First name,Last name,Email,Phone,Website,Industry,Location,"+(direct?"Tags":"Groups,Tags")+",Opted out\r\n")}>Download CSV template</a>
     </div>
     {file&&sheet&&sheet.names.length>1&&<label>Worksheet<select disabled={busy} value={sheet.name} onChange={e=>void choose(file,e.target.value)}>{sheet.names.map(n=><option key={n}>{n}</option>)}</select></label>}
     {sheet&&sheet.rows.length>0&&<>
@@ -80,21 +84,28 @@ function ImportProspects({config,groups,onClose,onSaved,initialGroup}:{
       <div className="em-table pg-map"><table><thead><tr><th>File column</th><th>First value</th><th>CRM field</th></tr></thead><tbody>
         {sheet.headers.map((header:string,i:number)=><tr key={i}><td>{header||"Column "+(i+1)}</td><td>{sheet.rows[0]?.values[i]||"—"}</td>
           <td><select aria-label={"Map "+(header||"column "+(i+1))} disabled={busy} value={mapping[i]||""} onChange={e=>setMapping(mapping.map((field,index)=>index===i?e.target.value:field))}>
-            <option value="">Ignore</option>{fields.map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></td></tr>)}
+            <option value="">Ignore</option>{fields.filter(([key])=>!direct||key!=="groups").map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></td></tr>)}
       </tbody></table></div>
-      <h3>Assign groups</h3>
+      <h3>Tag imported leads</h3>
+      <div className="em-fields"><label>Existing tags<select value="" onChange={e=>{if(e.target.value)setTags([...tagList,e.target.value])}}>
+        <option value="">Choose tags</option>{leadTags?.filter(t=>!tagList.includes(t)).map(t=><option key={t}>{t}</option>)}</select></label>
+        <label>New tags<input value={newTags} onChange={e=>setNewTags(e.target.value)} placeholder="Open house, Referrals"/></label></div>
+      <div className="em-actions">{tagList.map(t=><button key={t} className="pg-tag" onClick={()=>setTags(tagList.filter(n=>n!==t))}>{t} ×</button>)}</div>
+      <p>Apply these tags to every accepted row. Map a Tags column for individual labels. New leads start Cold with 0 points. Existing leads keep their scores.</p>
+      {config&&<><h3>Assign groups</h3>
       <div className="em-fields"><label>Existing group<select disabled={busy} value={existing} onChange={e=>select(e.target.value)}><option value="">None</option>{groups.map(g=><option key={g.id}>{g.name}</option>)}</select></label>
         <label>Additional or new groups<input value={newGroups} disabled={busy} onChange={e=>setNew(e.target.value)} placeholder="Partners, Webinar attendees"/></label></div>
       <p>These groups apply to every accepted row. Map a Groups column to set individual memberships. Separate multiple groups with a comma, semicolon or vertical bar.</p>
-      <p>Importing does not send messages or subscribe contacts. Mapped refusals and opt-outs are honored. The selected rules allow {config.dailyProspectLimit} new prospects per day and require a fit score of at least {config.minimumProspectFitScore}.</p>
-      <button className="crm-primary" disabled={busy} onClick={()=>processFile(false)}>Review prospects</button>
+      <p>Importing does not send messages or subscribe contacts. Mapped refusals and opt-outs are honored. The selected rules allow {config.dailyProspectLimit} new prospects per day and require a fit score of at least {config.minimumProspectFitScore}.</p></>}
+      {direct&&<p>Imports never subscribe contacts or send email. Opt-outs are respected.</p>}
+      <button className="crm-primary" disabled={busy} onClick={()=>processFile(false)}>{direct?"Review leads":"Review prospects"}</button>
     </>}</>:<>
-      <div className="pg-summary"><div><strong>{addCount}</strong> New prospects</div><div><strong>{matched}</strong> Existing matches</div><div><strong>{skipped}</strong> Skipped or combined</div></div>
-      <p>{file?.name} · {review.available} open slots for this import. Existing matches keep their contact details. Memberships are added and any marked opt-outs take effect. Eligibility is rechecked on save.</p>
+      <div className="pg-summary"><div><strong>{addCount}</strong> {direct?"New leads":"New prospects"}</div><div><strong>{matched}</strong> Existing matches</div><div><strong>{skipped}</strong> Skipped or combined</div></div>
+      <p>{file?.name} · {direct?"New leads get the Excel / CSV source tag.":review.available+" open slots for this import."} Existing matches keep their contact details. Memberships are added and any marked opt-outs take effect. Eligibility is rechecked on save.</p>
       {review.issues.length>0&&<details className="em-config" open><summary>Review {review.issues.length} file issues</summary>
         <div className="pg-issues">{review.issues.map((r,i)=><p key={i}>Row {r.line} · {r.reason}</p>)}</div></details>}
-      <div className="em-table pg-map"><table><thead><tr><th>Row</th><th>Prospect</th><th>Email</th><th>Groups</th><th>Fit</th><th>Result</th></tr></thead><tbody>
-        {review.results.map(row=><tr key={row.line}><td>{row.line}</td><td>{row.companyName}<small>{row.contactName}</small></td><td>{row.email||"—"}</td><td>{row.groups.join(", ")||"—"}</td><td>{row.fitScore}</td><td>{row.outcome}{row.optedOut&&<small>Do not contact</small>}</td></tr>)}
+      <div className="em-table pg-map"><table><thead><tr><th>Row</th><th>{direct?"Lead":"Prospect"}</th><th>Email</th><th>{direct?"Tags":"Groups and tags"}</th><th>{direct?"Interest":"Fit"}</th><th>Result</th></tr></thead><tbody>
+        {review.results.map(row=><tr key={row.line}><td>{row.line}</td><td>{row.companyName}<small>{row.contactName}</small></td><td>{row.email||"—"}</td><td>{row.groups.join(", ")||"—"}</td><td>{direct?(row.outcome==="New"?"Cold · 0":"Unchanged"):row.fitScore}</td><td>{row.outcome}{row.optedOut&&<small>Do not contact</small>}</td></tr>)}
       </tbody></table></div>
       <div className="em-between"><button className="crm-secondary" disabled={busy} onClick={()=>{show(undefined);setError("")}}>Back to mapping</button>
         <button className="crm-primary" disabled={busy||!(addCount+matched)} onClick={()=>processFile(true)}>Confirm import ({addCount+matched})</button></div>
@@ -156,7 +167,7 @@ export function ProspectDirectory({config,busy,onContact,onConvert,onDiscover,on
     reload(n=>n+1);void onRefresh();
   }
   return <div className="em pg-directory">
-    {upload?<ImportProspects config={config} groups={data.groups} onSaved={imported} onClose={()=>open(false)} initialGroup={selectedGroup?.name||""}/>:
+    {upload?<ImportProspects leadTags={data.tags} config={config} groups={data.groups} onSaved={imported} onClose={()=>open(false)} initialGroup={selectedGroup?.name||""}/>:
     <section className="db-box em-panel">
       <div className="em-between"><div><h3>Prospect directory</h3><p>{data.total.toLocaleString()} prospects · {data.groups.length} groups</p></div>
         <div className="em-actions"><button className="crm-secondary" disabled={pending} onClick={onDiscover}>Run discovery</button>
@@ -188,7 +199,8 @@ export function ProspectDirectory({config,busy,onContact,onConvert,onDiscover,on
             {p.metadata?.discoveries?.filter(d=>/^https:\/\//i.test(d.sourceUrl)).map(d=><small key={d.source+d.sourceUrl}><a href={d.sourceUrl} target="_blank" rel="noopener noreferrer">{sources[d.source]||d.source} evidence</a></small>)}</td>
           <td className="pg-status">{p.status.replaceAll("_"," ").toLowerCase()}</td>
           <td><div className="pg-options"><button className="em-link" disabled={pending||p.status==="DO_NOT_CONTACT"||!!p.convertedLeadId} onClick={()=>onContact(p.id)}>Queue contact</button>
-          <button className="em-link" disabled={pending||!!p.convertedLeadId} onClick={()=>onConvert(p.id)}>{p.convertedLeadId?"Converted":"Convert to lead"}</button></div></td>
+          {p.linkedLeadId?<><a className="em-link" href={"/dashboard?view=Leads&lead="+p.linkedLeadId}>Open lead #{p.linkedLeadId}</a>
+          {!p.convertedLeadId&&<button className="em-link" disabled={pending} onClick={()=>onConvert(p.id)}>End prospecting & hand off</button>}</>:<a href="/dashboard?view=Leads&review=1" className="em-link">Review match</a>}</div></td>
         </tr>)}
       </tbody></table></div>
       {!data.prospects.length&&!loading&&!error&&<p>{group||search?"No prospects match this selection.":"Import an Excel or CSV file or run discovery to add prospects."}</p>}
